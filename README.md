@@ -1,8 +1,12 @@
 # CFMM Broadcast Diarization
 
+> **New here, or not a programmer?** Read **[GUIDE.md](GUIDE.md)**: a step-by-step, plain-language walkthrough of setup, downloading transcripts and producing the "who said what" spreadsheet. This README is the shorter technical reference.
+
+**In one sentence:** this project downloads transcripts of UK TV and radio news from Critical Mention and turns them into an Excel file showing who said what, turn by turn.
+
 ## Description
 
-This pipeline downloads (optionally) and processes raw broadcast transcript exports from Critical Mention and produces a structured, speaker-attributed dialogue dataset in Excel format. Given that Critical Mention transcripts are unpunctuated, unstructured, and lack speaker labels, the pipeline cleans, filters, segments, and diarizes them using a combination of local ML models and Gemini LLM agents.
+This pipeline downloads (optionally) and processes raw broadcast transcript exports from Critical Mention and produces a structured, speaker-attributed dialogue dataset in Excel format. Critical Mention transcripts arrive as one unpunctuated stream of words with no speaker names, so the pipeline cleans, filters, segments and **diarizes** them (splits the text into turns and labels each turn with its speaker), mainly using Google's Gemini AI, with a local punctuation model as a fallback.
 
 The output is a windowed Excel file where each row represents a contiguous broadcast window — consecutive transcript groups merged within a configurable time threshold — enriched with stitched dialogue and a speaker-labelled diarized version.
 
@@ -34,11 +38,15 @@ Progress is persisted to a local SQLite database after each step, so interrupted
 ```
 cfmm-broadcast-diarization/
 │
+├── GUIDE.md                    # Plain-language, step-by-step guide for new users
+├── setup.bat                   # One-time setup: .venv, packages, Chromium, folders, .env
+├── .env.example                # Sample settings file; copy to .env and fill in (never commit .env)
 ├── main.py                     # Entry point — parses CLI args and runs the pipeline
 ├── extract.py                  # Downloads a Critical Mention CSV into data/input/ (optional --diarize)
 │
 ├── extractor/
-│   └── critical_mention.py     # Playwright automation of the Critical Mention web app
+│   ├── critical_mention.py     # Playwright automation of the Critical Mention web app
+│   └── build_schedule.py       # Builds config/news_sched.csv from the monitoring schedule xlsx
 │
 ├── pipeline/
 │   ├── orchestrator.py         # Coordinates all steps end-to-end
@@ -64,7 +72,7 @@ cfmm-broadcast-diarization/
 │   └── news_sched.csv          # Generated from the xlsx: what extract.py searches and ingest filters on
 │
 ├── prompts/                    # YAML prompt templates for each Gemini agent
-├── model/                      # DeBERTa checkpoint (not tracked in git)
+├── model/                      # Old DeBERTa checkpoint, used only by archive/ (not tracked; not needed to run)
 ├── data/
 │   ├── input/                  # Place Critical Mention CSV exports here
 │   └── output/                 # Excel output written here
@@ -75,41 +83,73 @@ cfmm-broadcast-diarization/
 
 ## Setup Instructions
 
+Full beginner walkthrough: [GUIDE.md, Part 1](GUIDE.md#part-1-one-time-setup-about-1530-minutes-mostly-waiting).
+
 ### 1. Prerequisites
 
-- Python 3.11 or higher
-- A Google Gemini API key
-- A Critical Mention account (only if you use `extract.py` to download exports)
+- Windows, with **Python 3.11, 3.12 or 3.13** (torch 2.7.1 has no wheels for 3.14+). Install with `winget install --id Python.Python.3.13` if needed.
+- A **Google Gemini API key** (the password that lets the pipeline use Gemini): https://aistudio.google.com/apikey
+- A **Critical Mention** login (only for `extract.py`, which downloads the transcripts)
 
-### 2. Install dependencies
+### 2. Run the setup script
 
-```bash
-pip install -r requirements.txt
-playwright install chromium   # browser used by extract.py
+Double-click **`setup.bat`** in the project folder, or run it from a terminal there:
+
+```powershell
+.\setup.bat
 ```
 
-### 3. Configure environment variables
+It is safe to run again; it reuses whatever is already installed. It:
 
-Create a `.env` file in the project root:
+1. finds Python 3.11–3.13;
+2. creates a **virtual environment** in `.venv` (a private folder of packages for this project only);
+3. installs `requirements.txt` into it (about 1 GB the first time, mostly torch);
+4. installs Chromium for `extract.py` (`playwright install chromium`);
+5. creates `data\input`, `data\output` and `logs`;
+6. creates `.env` from `.env.example` if there is no `.env` yet (an existing `.env` is never touched);
+7. checks that every package imports, and lists any `.env` keys that are still empty.
 
-```env
-GOOGLE_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-3.1-flash-lite
+Manual alternative: `python -m venv .venv`, activate it, `pip install -r requirements.txt`, `playwright install chromium`, and copy `.env.example` to `.env`.
 
-# Critical Mention login, used only by extract.py
-CM_USERNAME=your_critical_mention_login
-CM_PASSWORD=your_critical_mention_password
+### 3. Fill in `.env`
+
+`.env` is the private settings file. `.env.example` is the sample to copy, with every key explained. Fill in:
+
+| Key | Needed by | What it is |
+|---|---|---|
+| `GOOGLE_API_KEY` | `main.py` | Gemini API key |
+| `GEMINI_MODEL` | `main.py` | Gemini model name; keep `gemini-3.1-flash-lite` |
+| `CM_USERNAME`, `CM_PASSWORD` | `extract.py` | Critical Mention login |
+
+The Critical Mention keys are `CM_USERNAME` / `CM_PASSWORD`, not `USERNAME` / `PASSWORD`, because on Windows `USERNAME` is already set to your PC account name. `.env` is git-ignored; never commit or share it.
+
+### 4. Activate the environment (every new terminal)
+
+```powershell
+.venv\Scripts\Activate.ps1          # PowerShell; the prompt then starts with (.venv)
+.venv\Scripts\activate.bat          # Command Prompt
 ```
 
-The Critical Mention keys are `CM_USERNAME` / `CM_PASSWORD`, not `USERNAME` / `PASSWORD`: on Windows `USERNAME` is already set to your OS account name. `.env` is git-ignored; never commit it.
+If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
-### 4. Add your input data
+### 5. Add your input data
 
-Either download it with the extractor (next section) or export it from the Critical Mention web app by hand and place it in the `data/input/` folder. The CSV must contain these columns:
+Either download it with the extractor (next section), or export it from the Critical Mention web app by hand and place it in the `data/input/` folder. The CSV must contain these columns:
 
 ```
 Broadcast Date, Broadcast Time, Program Title, Channel Name, Plain Text
 ```
+
+### Quick start
+
+```powershell
+.venv\Scripts\Activate.ps1
+python extract.py --date_start "12/11/2026 12:00 AM" --date_end "12/11/2026 11:59 PM"   # download 11 Dec 2026 (dates are MM/DD/YYYY, UK time)
+python main.py --filename critical_mention_2026-12-11 --limit 50                          # cheap test on 50 rows
+python main.py --filename critical_mention_2026-12-11                                     # full run -> data/output/critical_mention_2026-12-11_dialogues.xlsx
+```
+
+Rough cost: about $0.09 of Gemini usage per broadcast hour, so roughly $6 for a full day of all 13 channels. The exact cost is printed at the end of every run.
 
 ---
 
