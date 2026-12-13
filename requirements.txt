@@ -1,5 +1,6 @@
 # Core data / utilities
 pandas==2.3.1
+openpyxl
 pyyaml
 python-dotenv==1.1.1
 colorlog
@@ -16,3 +17,6 @@ protobuf                # required to build the DeBERTa-v3 fast tokenizer
 
 # Local punctuation fallback used when Gemini's core safety filter blocks a transcript
 deepmultilingualpunctuation==1.0.1
+
+# Critical Mention extractor (extract.py) — also run: playwright install chromium
+playwright

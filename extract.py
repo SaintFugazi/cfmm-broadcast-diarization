@@ -1,0 +1,148 @@
+"""Download a Critical Mention CSV into data/input/ (and optionally diarize it).
+
+    python extract.py                                   # yesterday (UK), full day, all scheduled channels
+    python extract.py --date_start "06/29/2026 12:00 AM" --date_end "06/29/2026 11:59 PM"
+    python extract.py --slots schedule                  # only the news windows in config/news_sched.csv
+    python extract.py --diarize --limit 50 --test group # extract, then run main.py on the download
+    python extract.py --check data/input/some_export.csv  # offline: check columns/channels, no login
+"""
+
+import argparse
+import asyncio
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+from dotenv import load_dotenv
+
+from extractor.critical_mention import (
+    DATE_FORMAT,
+    INPUT_DIR,
+    REPO_ROOT,
+    SLOT_MODES,
+    build_slots,
+    check_export,
+    default_range,
+    load_schedule,
+    run,
+    scheduled_channels,
+    search_label,
+)
+
+load_dotenv()
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Critical Mention extractor -> data/input/ CSV")
+    parser.add_argument("--date_start", type=str, help='Start, UK time: "MM/DD/YYYY HH:MM AM/PM"')
+    parser.add_argument("--date_end", type=str, help='End, UK time:   "MM/DD/YYYY HH:MM AM/PM"')
+    parser.add_argument("--headless", type=str, default="True", choices=["True", "False"],
+                        help="Run the browser without a window (default True)")
+    parser.add_argument("--slots", type=str, default="full", choices=SLOT_MODES,
+                        help="full: whole range per channel (default); "
+                             "schedule: only the news windows in config/news_sched.csv")
+    parser.add_argument("--diarize", action="store_true",
+                        help="After a successful download, run main.py on it")
+    parser.add_argument("--limit", type=int, default=None, help="Passed to main.py with --diarize")
+    parser.add_argument("--test", type=str, default=None, metavar="STEP",
+                        help="Passed to main.py with --diarize (see main.py --help for steps)")
+    parser.add_argument("--check", type=str, metavar="CSV",
+                        help="Only check an existing CSV against the pipeline's required columns and schedule")
+    parser.add_argument("--dry_run", action="store_true",
+                        help="Print the channels and search slots, then exit without logging in")
+    args = parser.parse_args()
+
+    if bool(args.date_start) != bool(args.date_end):
+        parser.error("--date_start and --date_end must be provided together.")
+    if args.date_start:
+        try:
+            start = datetime.strptime(args.date_start, DATE_FORMAT)
+            end = datetime.strptime(args.date_end, DATE_FORMAT)
+        except ValueError:
+            parser.error('dates must look like "MM/DD/YYYY HH:MM AM/PM"')
+        if end <= start:
+            parser.error("--date_end must be after --date_start")
+        args.start, args.end = start, end
+    else:
+        args.start, args.end = default_range()
+    return args
+
+
+def check(path: str, schedule) -> int:
+    import pandas as pd
+
+    missing = check_export(path)
+    if missing:
+        print(f"[ERROR] {path} is missing required columns: {missing}")
+        return 1
+    channels = set(pd.read_csv(path, usecols=["Channel Name"], encoding="utf-8")["Channel Name"].dropna())
+    known = set(scheduled_channels(schedule))
+    print(f"[OK] {path} has all required columns.")
+    print(f"[INFO] Channels in file: {sorted(channels)}")
+    unscheduled = sorted(channels - known)
+    if unscheduled:
+        print(f"[WARNING] Not in news_sched.csv (rows kept unfiltered at ingest): {unscheduled}")
+    return 0
+
+
+def diarize(csv_path: str, limit, test) -> int:
+    stem = os.path.splitext(os.path.basename(csv_path))[0]
+    cmd = [sys.executable, "main.py", "--filename", stem]
+    if limit:
+        cmd += ["--limit", str(limit)]
+    if test:
+        cmd += ["--test", test]
+    print(f"[INFO] Running: {' '.join(cmd)}")
+    return subprocess.call(cmd, cwd=REPO_ROOT)
+
+
+def main() -> int:
+    args = parse_args()
+    schedule = load_schedule()
+
+    if args.check:
+        return check(args.check, schedule)
+
+    slots = build_slots(schedule, args.start, args.end, args.slots)
+    start_str, end_str = args.start.strftime(DATE_FORMAT), args.end.strftime(DATE_FORMAT)
+    report_name = f"Auto {start_str}-{end_str}" + (" schedule" if args.slots == "schedule" else "")
+
+    print(f"[INFO] Range: {start_str} -> {end_str} (UK time), slots={args.slots}, headless={args.headless}")
+    for channel, ch_slots in slots.items():
+        print(f"[INFO]   {search_label(channel):<16} {len(ch_slots)} slot(s)")
+    if args.dry_run:
+        for channel, ch_slots in slots.items():
+            for s, e in ch_slots:
+                print(f"         {search_label(channel):<16} {s} -> {e}")
+        return 0
+    if not slots:
+        print("[ERROR] No channels/slots to search in this range (check config/news_sched.csv).")
+        return 1
+
+    t0 = time.time()
+    try:
+        csv_path = asyncio.run(run(args.start, args.end, slots, report_name,
+                                   headless=args.headless == "True", save_dir=INPUT_DIR))
+    except EnvironmentError as e:
+        print(f"[ERROR] {e}")
+        return 1
+    elapsed = time.time() - t0
+    print(f"[INFO] Total extraction time: {int(elapsed // 60)}m {int(elapsed % 60)}s")
+
+    if not csv_path:
+        print("[ERROR] Extraction failed; see logs/extractor_debug/ for screenshots.")
+        return 1
+    if check(csv_path, schedule):
+        return 1
+
+    stem = os.path.splitext(os.path.basename(csv_path))[0]
+    if args.diarize:
+        return diarize(csv_path, args.limit, args.test)
+    print(f'[INFO] Next: python main.py --filename "{stem}"')
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,6 +7,15 @@ logger = get_logger(__name__)
 
 NEWS_SCHEDULE_PATH = "config/news_sched.csv"
 
+# Columns every Critical Mention export must contain (also checked by extract.py after a download).
+REQUIRED_COLUMNS = [
+    "Broadcast Date",
+    "Broadcast Time",
+    "Program Title",
+    "Channel Name",
+    "Plain Text",
+]
+
 
 class CSVLoader:
     """Load transcripts from CSV File"""
@@ -113,13 +122,7 @@ class CSVLoader:
     @staticmethod
     def load(file_path: str):
         df = pd.read_csv(file_path, encoding="utf-8")
-        required_cols = [
-            "Broadcast Date",
-            "Broadcast Time",
-            "Program Title",
-            "Channel Name",
-            "Plain Text"
-        ]
+        required_cols = REQUIRED_COLUMNS
         CSVLoader._validate_required_columns(df, required_cols)
         CSVLoader._clean_columns(df, required_cols)
         df = CSVLoader._deduplicate(df)

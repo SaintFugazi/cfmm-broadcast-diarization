@@ -1,0 +1,481 @@
+"""Critical Mention auto-extractor.
+
+Drives the Critical Mention web app with Playwright: logs in, creates a report,
+searches each scheduled channel and adds every result page to the report, then
+downloads the report as CSV into data/input/ so `python main.py --filename <stem>`
+can diarize it straight away.
+
+Ported from BroadcastPromptReviewer/scripts/auto_extraction.py. Differences:
+  * credentials come from CM_USERNAME / CM_PASSWORD (.env), never USERNAME / PASSWORD
+    (on Windows USERNAME is already the OS account name);
+  * channels (and optionally time slots) come from config/news_sched.csv, the same
+    file utils/csv_loader.py filters on;
+  * the CSV is saved to data/input/ and its columns are checked after download.
+
+This automates Critical Mention's website, not an official API: a change to their
+UI (CSS classes, menu labels) can break it. Debug screenshots and HTML are written
+to logs/extractor_debug/ when a step fails.
+"""
+
+import asyncio
+import os
+import random
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INPUT_DIR = os.path.join(REPO_ROOT, "data", "input")
+DEBUG_DIR = os.path.join(REPO_ROOT, "logs", "extractor_debug")
+
+# utils.logger opens a file under logs/ at import time, so the folder must exist first.
+os.makedirs(os.path.join(REPO_ROOT, "logs"), exist_ok=True)
+from utils.csv_loader import CSVLoader, NEWS_SCHEDULE_PATH, REQUIRED_COLUMNS  # noqa: E402
+
+SCHEDULE_PATH = os.path.join(REPO_ROOT, NEWS_SCHEDULE_PATH)
+
+CM_APP_URL = "https://app.criticalmention.com/"
+CM_SEARCH_URL = "https://app.criticalmention.com/app/#/search"
+
+DATE_FORMAT = "%m/%d/%Y %I:%M %p"
+BRITISH_TZ = ZoneInfo("Europe/London")
+
+# news_sched.csv (and the exported CSV's "Channel Name") use the full channel name;
+# the channel tree in Critical Mention's search filter is matched on these labels.
+# A schedule channel missing here falls back to its call sign (text before " (").
+CHANNEL_SEARCH_LABELS = {
+    "BBC1LDN (BBC One London)": "BBC1LDN",
+    "ITV1LON (ITV)": "ITV1LON",
+    "C4 (Channel 4)": "C4 (Channel 4)",  # full label: bare "C4" would also match other channels
+    "CH5 (5)": "CH5",
+    "SKYNEWS (Sky News)": "SKYNEWS",
+    "GBNUK (GB News)": "GBNUK",
+}
+
+SLOT_MODES = ("full", "schedule")
+
+Slot = Tuple[str, str]  # (start, end) formatted with DATE_FORMAT
+
+
+# ── Config helpers (no browser) ───────────────────────────────────────────────
+
+def load_credentials() -> Tuple[str, str]:
+    """Read CM_USERNAME / CM_PASSWORD from the environment (.env is loaded by extract.py)."""
+    username = os.getenv("CM_USERNAME")
+    password = os.getenv("CM_PASSWORD")
+    if not username or not password:
+        raise EnvironmentError(
+            "CM_USERNAME and CM_PASSWORD must be set in .env (see README: Critical Mention extraction)."
+        )
+    return username, password
+
+
+def load_schedule(path: str = SCHEDULE_PATH) -> Dict[Tuple[str, str], list]:
+    """{(day, channel): [(start_time, end_time), ...]} - same parser the ingest step uses."""
+    return CSVLoader._load_news_schedule(path)
+
+
+def scheduled_channels(schedule: Dict[Tuple[str, str], list]) -> List[str]:
+    """Channels in the order they first appear in the schedule."""
+    return list(dict.fromkeys(channel for _, channel in schedule))
+
+
+def search_label(channel: str) -> str:
+    return CHANNEL_SEARCH_LABELS.get(channel, channel.split(" (")[0])
+
+
+def default_range() -> Tuple[datetime, datetime]:
+    """Yesterday, British time, 00:00 -> 23:59."""
+    y = datetime.now(BRITISH_TZ) - timedelta(days=1)
+    return datetime(y.year, y.month, y.day, 0, 0), datetime(y.year, y.month, y.day, 23, 59)
+
+
+def _merge_windows(windows):
+    merged = []
+    for start, end in sorted(windows):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def build_slots(schedule, start: datetime, end: datetime, mode: str = "full") -> Dict[str, List[Slot]]:
+    """Search slots per channel.
+
+    full:     one slot covering [start, end] for every scheduled channel. The ingest
+              step drops rows outside the news windows anyway.
+    schedule: only the news windows from news_sched.csv that fall inside [start, end],
+              per weekday; overlapping windows are merged. Fewer clips, more searches.
+    """
+    channels = scheduled_channels(schedule)
+    if mode == "full":
+        slot = (start.strftime(DATE_FORMAT), end.strftime(DATE_FORMAT))
+        return {ch: [slot] for ch in channels}
+    if mode != "schedule":
+        raise ValueError(f"Unknown slot mode: {mode!r} (expected one of {SLOT_MODES})")
+
+    slots: Dict[str, List[Slot]] = {}
+    for ch in channels:
+        ch_slots = []
+        day = start.date()
+        while day <= end.date():
+            windows = schedule.get((day.strftime("%A"), ch), [])
+            for w_start, w_end in _merge_windows(windows):
+                s = max(datetime.combine(day, w_start), start)
+                e = min(datetime.combine(day, w_end), end)
+                if s < e:
+                    ch_slots.append((s.strftime(DATE_FORMAT), e.strftime(DATE_FORMAT)))
+            day += timedelta(days=1)
+        if ch_slots:
+            slots[ch] = ch_slots
+    return slots
+
+
+def check_export(path: str) -> List[str]:
+    """Return the required diarization columns missing from a CSV (empty list = OK)."""
+    columns = pd.read_csv(path, nrows=0, encoding="utf-8").columns
+    return [c for c in REQUIRED_COLUMNS if c not in columns]
+
+
+def unique_path(directory: str, filename: str) -> str:
+    """Path in directory for filename, adding _2, _3, ... rather than overwriting."""
+    stem, ext = os.path.splitext(filename)
+    path = os.path.join(directory, filename)
+    n = 2
+    while os.path.exists(path):
+        path = os.path.join(directory, f"{stem}_{n}{ext}")
+        n += 1
+    return path
+
+
+# ── Async browser helpers ─────────────────────────────────────────────────────
+
+async def human_delay(min_ms: int = 300, max_ms: int = 900):
+    await asyncio.sleep(random.uniform(min_ms / 1000, max_ms / 1000))
+
+
+async def _save_debug_artifacts(page, channel: str = ""):
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    suffix = f"_{channel}" if channel else ""
+    os.makedirs(DEBUG_DIR, exist_ok=True)
+    screenshot_path = os.path.join(DEBUG_DIR, f"screenshot{suffix}_{ts}.png")
+    log_path = os.path.join(DEBUG_DIR, f"log{suffix}_{ts}.txt")
+    try:
+        await page.screenshot(path=screenshot_path, full_page=True)
+        print(f"[DEBUG] Screenshot saved: {screenshot_path}")
+    except Exception as ex:
+        print(f"[DEBUG] Could not save screenshot: {ex}")
+    try:
+        content = await page.content()
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        print(f"[DEBUG] HTML log saved: {log_path}")
+    except Exception as ex:
+        print(f"[DEBUG] Could not save HTML log: {ex}")
+
+
+async def _set_500_per_page(page):
+    await page.click(".search-result-mention-nav.top-navigation .el-select.el-select--mini")
+    await human_delay()
+    clicked = await page.evaluate("""
+        () => {
+            const items = document.querySelectorAll('.el-select-dropdown li.el-select-dropdown__item');
+            for (const item of items) {
+                if (item.textContent.trim() === '500 per page') {
+                    item.click();
+                    return true;
+                }
+            }
+            return false;
+        }
+    """)
+    if not clicked:
+        print("[WARNING] '500 per page' option not found in dropdown")
+
+
+async def _open_files_page(page):
+    await page.click("a.nav-link[href='#/files']")
+    await asyncio.sleep(3)
+    await page.wait_for_selector(".report-list__wrapper", timeout=15000)
+    await human_delay()
+
+
+def _report_card(page, report_name: str):
+    return page.locator(
+        ".report-list__wrapper .report-card__metadata",
+        has=page.locator(".report-card__name-wrapper", has_text=report_name),
+    ).first
+
+
+async def _create_report(page, report_name: str):
+    """Pre-create the named report on the Files page before the channel tasks start."""
+    await _open_files_page(page)
+
+    await page.click("button.create-report__button")
+    await human_delay(500, 1000)
+
+    await page.wait_for_selector("form.create-new-report-input-section input.el-input__inner", timeout=10000)
+    await human_delay()
+    await page.type("form.create-new-report-input-section input.el-input__inner", report_name, delay=0)
+    await human_delay()
+
+    await page.click("div.create-new-report-button-section button.add-to-report__action-add")
+    await human_delay(800, 1500)
+
+    await _open_files_page(page)
+    await _report_card(page, report_name).wait_for(timeout=15000)
+    print(f"[INFO] Report '{report_name}' created and confirmed.")
+
+
+async def _add_to_report(page, report_name: str, tag: str):
+    """Add every search-result page to the pre-existing report."""
+    page_num = 1
+    duplicate_texts = (
+        "Adding them again would create duplicates within the report.",
+        "Adding it again would create a duplicate within the report.",
+    )
+
+    while True:
+        print(f"[INFO] [{tag}] Processing page {page_num}...")
+
+        await page.wait_for_selector(".toolbar__wrapper span.el-checkbox__inner", timeout=10000)
+        await human_delay()
+        await page.click(".toolbar__wrapper span.el-checkbox__inner")
+        await human_delay()
+
+        await page.wait_for_selector(".toolbar__wrapper .toolbar-options__buttons.add-to-report", timeout=10000)
+        await page.click(".toolbar__wrapper .toolbar-options__buttons.add-to-report")
+        await asyncio.sleep(2)
+
+        await page.wait_for_selector("div.el-dialog[aria-modal='true']", timeout=10000)
+        await human_delay(500, 1000)
+        dialog = page.locator("div.el-dialog[aria-modal='true']")
+
+        await dialog.locator(".multiselect__input").click()
+        await human_delay()
+        await dialog.locator(".multiselect__input").type(report_name, delay=0)
+        await human_delay(500, 1000)
+
+        await page.wait_for_selector(".multiselect__option--highlight", timeout=10000)
+        await human_delay()
+        await page.click(".multiselect__option--highlight")
+        await human_delay()
+
+        await dialog.locator("button.add-to-report__action-add").wait_for(timeout=10000)
+        await human_delay()
+        await dialog.locator("button.add-to-report__action-add").click()
+        await human_delay(800, 1500)
+        await asyncio.sleep(15)
+
+        for text in duplicate_texts:
+            if await page.query_selector(f"div[data-v-cadbb9ac] .message-line:has-text('{text}')"):
+                print(f"[INFO] [{tag}] Duplicate warning detected, skipping...")
+                await page.locator("div[data-v-cadbb9ac] .button-bar button.cancel").click()
+                await human_delay()
+                await asyncio.sleep(4)
+                break
+
+        next_btn = page.locator(".search-result-mention-nav.top-navigation button.btn-next")
+        await next_btn.wait_for(timeout=10000)
+        if await next_btn.is_disabled():
+            print(f"[INFO] [{tag}] Reached last page ({page_num}). Done.")
+            break
+
+        await next_btn.click()
+        await asyncio.sleep(5)
+        page_num += 1
+
+
+async def _login(page, username: str, password: str):
+    await page.goto(CM_APP_URL, wait_until="domcontentloaded", timeout=30000)
+    await human_delay()
+
+    await page.wait_for_selector("#username", timeout=15000)
+    await page.focus("#username")
+    await human_delay()
+    await page.type("#username", username, delay=0)
+    await human_delay()
+    await page.click("[name='action']")
+    await human_delay(500, 1200)
+
+    await page.wait_for_selector("#password", timeout=15000)
+    await page.focus("#password")
+    await human_delay()
+    await page.type("#password", password, delay=0)
+    await human_delay()
+    await page.click("[name='action']")
+
+    await page.wait_for_load_state("load", timeout=30000)
+    await human_delay(800, 1500)
+
+    if page.url != CM_SEARCH_URL:
+        await page.click("a.nav-link[href='#/search']")
+        await page.wait_for_load_state("load", timeout=30000)
+        await human_delay(800, 1500)
+
+
+async def _download_report(page, report_name: str, save_dir: str) -> str:
+    await _open_files_page(page)
+
+    report_card = _report_card(page, report_name)
+    await report_card.wait_for(timeout=10000)
+    await human_delay()
+
+    download_btn = report_card.locator(".report-actions__button.action__download")
+    await download_btn.wait_for(timeout=10000)
+    await human_delay()
+    await download_btn.click()
+
+    await page.wait_for_selector("div.el-dialog[aria-modal='true']", timeout=10000)
+    await human_delay(500, 1000)
+    dl_dialog = page.locator("div.el-dialog[aria-modal='true']")
+
+    csv_radio = dl_dialog.locator("span.el-radio__input:has(input.el-radio__original[value='csv'])")
+    await csv_radio.wait_for(timeout=10000)
+    await human_delay()
+    await csv_radio.click()
+    await human_delay()
+
+    async with page.expect_download() as download_info:
+        await dl_dialog.locator("button.download-report__send").click()
+
+    download = await download_info.value
+    os.makedirs(save_dir, exist_ok=True)
+    save_path = unique_path(save_dir, download.suggested_filename)
+    await download.save_as(save_path)
+    print(f"[INFO] Downloaded to: {save_path}")
+    return save_path
+
+
+# ── Per-channel worker ────────────────────────────────────────────────────────
+
+async def _search_slot(page, channel: str, slot_start: str, slot_end: str, report_name: str):
+    """Filter one channel to one time slot and add all results to the report."""
+    label = search_label(channel)
+    await page.goto(CM_SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
+    await human_delay(800, 1500)
+
+    # Filtering: TV -> Europe -> United Kingdom -> channel
+    await page.click(".media-type-forms__inner span.font--bold:has-text('TV')")
+
+    if await page.query_selector("span.collapse-button-text:has-text('Collapse All')"):
+        await page.click("span.collapse-button-text:has-text('Collapse All')")
+
+    await page.click("li#channelSetId-498_Europe i.jstree-icon.jstree-ocl")
+    await page.click("li#None-United_Kingdom i.jstree-icon.jstree-ocl")
+
+    locator = page.locator("#None-United_Kingdom a.jstree-anchor", has_text=label)
+    await locator.wait_for(timeout=500)
+    await locator.click()
+    await human_delay()
+
+    print(f"[INFO] [{label}] Filtering: {slot_start} -> {slot_end}")
+
+    await page.fill("input[data-label='start']", slot_start)
+    await page.fill("input[data-label='end']", slot_end)
+    await page.click("button.search-button")
+    await asyncio.sleep(2)
+
+    try:
+        await _set_500_per_page(page)
+        await asyncio.sleep(5)
+        await _add_to_report(page, report_name, label)
+    except PlaywrightTimeoutError:
+        print(f"[WARNING] [{label}] No results or timeout for {slot_start}-{slot_end}, skipping.")
+
+
+async def _process_channel(page, channel: str, slots: List[Slot], report_name: str):
+    label = search_label(channel)
+    try:
+        for slot_start, slot_end in slots:
+            await _search_slot(page, channel, slot_start, slot_end, report_name)
+    except PlaywrightTimeoutError as e:
+        print(f"[ERROR] [{label}] Timed out: {e}")
+        await _save_debug_artifacts(page, label)
+        raise
+    except Exception as e:
+        print(f"[ERROR] [{label}] Unexpected error: {e}")
+        await _save_debug_artifacts(page, label)
+        raise
+
+
+# ── Orchestrator ──────────────────────────────────────────────────────────────
+
+async def run(
+    start: datetime,
+    end: datetime,
+    slots: Dict[str, List[Slot]],
+    report_name: str,
+    headless: bool = True,
+    save_dir: str = INPUT_DIR,
+) -> Optional[str]:
+    """Log in, build the report, download it as CSV. Returns the saved path, or None on failure."""
+    username, password = load_credentials()
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=headless,
+            args=["--disable-blink-features=AutomationControlled", "--start-fullscreen"],
+        )
+        # Kept from the original script. The sample exports show Critical Mention reads the
+        # start/end inputs as UK broadcast time regardless of this browser timezone.
+        context = await browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/125.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1280, "height": 800},
+            locale="en-US",
+            timezone_id="America/New_York",
+        )
+        await context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+        )
+
+        login_page = await context.new_page()
+        save_path = None
+        try:
+            print("[INFO] Logging in...")
+            await _login(login_page, username, password)
+
+            print(f"[INFO] Creating report: {report_name}")
+            await _create_report(login_page, report_name)
+
+            channels = list(slots)
+            print(f"[INFO] Processing channels: {[search_label(c) for c in channels]}")
+            tasks = []
+            for channel in channels:
+                page = await context.new_page()
+                tasks.append(_process_channel(page, channel, slots[channel], report_name))
+
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for channel, result in zip(channels, results):
+                if isinstance(result, Exception):
+                    print(f"[ERROR] Channel '{channel}' task failed: {result}")
+
+            print("[INFO] All channels done. Waiting 25 seconds before download...")
+            await asyncio.sleep(25)
+
+            print("[INFO] Refreshing main tab before download...")
+            await login_page.reload(wait_until="domcontentloaded", timeout=30000)
+            await asyncio.sleep(5)
+
+            print("[INFO] Downloading report...")
+            save_path = await _download_report(login_page, report_name, save_dir)
+
+        except PlaywrightTimeoutError as e:
+            print(f"[ERROR] Timed out: {e}")
+            await _save_debug_artifacts(login_page)
+        except Exception as e:
+            print(f"[ERROR] Unexpected error: {e}")
+            await _save_debug_artifacts(login_page)
+        finally:
+            await context.close()
+            await browser.close()
+
+    return save_path

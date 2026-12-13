@@ -2,7 +2,7 @@
 
 ## Description
 
-This pipeline processes raw broadcast transcript exports from Critical Mention and produces a structured, speaker-attributed dialogue dataset in Excel format. Given that Critical Mention transcripts are unpunctuated, unstructured, and lack speaker labels, the pipeline cleans, filters, segments, and diarizes them using a combination of local ML models and Gemini LLM agents.
+This pipeline downloads (optionally) and processes raw broadcast transcript exports from Critical Mention and produces a structured, speaker-attributed dialogue dataset in Excel format. Given that Critical Mention transcripts are unpunctuated, unstructured, and lack speaker labels, the pipeline cleans, filters, segments, and diarizes them using a combination of local ML models and Gemini LLM agents.
 
 The output is a windowed Excel file where each row represents a contiguous broadcast window — consecutive transcript groups merged within a configurable time threshold — enriched with stitched dialogue and a speaker-labelled diarized version.
 
@@ -35,6 +35,10 @@ Progress is persisted to a local SQLite database after each step, so interrupted
 cfmm-broadcast-diarization/
 │
 ├── main.py                     # Entry point — parses CLI args and runs the pipeline
+├── extract.py                  # Downloads a Critical Mention CSV into data/input/ (optional --diarize)
+│
+├── extractor/
+│   └── critical_mention.py     # Playwright automation of the Critical Mention web app
 │
 ├── pipeline/
 │   ├── orchestrator.py         # Coordinates all steps end-to-end
@@ -55,7 +59,7 @@ cfmm-broadcast-diarization/
 │
 ├── config/
 │   ├── constants.py            # All tunable settings (concurrency, costs, thresholds, etc.)
-│   └── news_sched.csv          # News broadcast schedule used to filter input rows
+│   └── news_sched.csv          # News broadcast schedule: filters input rows and lists the channels to extract
 │
 ├── prompts/                    # YAML prompt templates for each Gemini agent
 ├── model/                      # DeBERTa checkpoint (not tracked in git)
@@ -73,11 +77,13 @@ cfmm-broadcast-diarization/
 
 - Python 3.11 or higher
 - A Google Gemini API key
+- A Critical Mention account (only if you use `extract.py` to download exports)
 
 ### 2. Install dependencies
 
 ```bash
 pip install -r requirements.txt
+playwright install chromium   # browser used by extract.py
 ```
 
 ### 3. Configure environment variables
@@ -87,15 +93,56 @@ Create a `.env` file in the project root:
 ```env
 GOOGLE_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.1-flash-lite
+
+# Critical Mention login, used only by extract.py
+CM_USERNAME=your_critical_mention_login
+CM_PASSWORD=your_critical_mention_password
 ```
+
+The Critical Mention keys are `CM_USERNAME` / `CM_PASSWORD`, not `USERNAME` / `PASSWORD`: on Windows `USERNAME` is already set to your OS account name. `.env` is git-ignored; never commit it.
 
 ### 4. Add your input data
 
-Place your Critical Mention CSV export into the `data/input/` folder. The CSV must contain these columns:
+Either download it with the extractor (next section) or export it from the Critical Mention web app by hand and place it in the `data/input/` folder. The CSV must contain these columns:
 
 ```
 Broadcast Date, Broadcast Time, Program Title, Channel Name, Plain Text
 ```
+
+---
+
+## Extracting from Critical Mention
+
+`extract.py` logs in to the Critical Mention web app with Playwright, creates a report, searches each channel in `config/news_sched.csv` (TV → Europe → United Kingdom), adds every result page to the report, and downloads it as CSV into `data/input/`. It then checks the file has the required columns and prints the `main.py` command to run.
+
+```bash
+# Yesterday (UK time), 12:00 AM → 11:59 PM, every scheduled channel
+python extract.py
+
+# A specific range (UK time)
+python extract.py --date_start "06/29/2026 12:00 AM" --date_end "06/29/2026 11:59 PM"
+
+# Extract, then diarize the download in one go (--limit / --test are passed to main.py)
+python extract.py --diarize
+python extract.py --diarize --limit 50 --test relevance
+```
+
+| Flag | Description |
+|------|-------------|
+| `--date_start`, `--date_end` | Range to search, `"MM/DD/YYYY HH:MM AM/PM"`, UK time. Give both or neither (default: yesterday) |
+| `--slots full\|schedule` | `full` (default): search the whole range for each channel; the ingest step filters to news windows later. `schedule`: search only the news windows from `news_sched.csv` (fewer clips, more searches) |
+| `--headless True\|False` | `False` opens a visible browser window, useful when something breaks |
+| `--diarize` | After a successful download, run `main.py` on it |
+| `--dry_run` | Print the channels and search slots, then exit without logging in |
+| `--check <csv>` | Check an existing CSV's columns and channels against the pipeline; no login |
+
+The downloaded file keeps Critical Mention's name (e.g. `critical_mention_report_2026-06-30.csv`); if that name already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_report_2026-06-30`.
+
+**Channels.** The channel list comes from `config/news_sched.csv`, the same file the ingest step filters on, so adding or removing a channel there changes both. The label used in Critical Mention's channel tree is mapped in `CHANNEL_SEARCH_LABELS` in `extractor/critical_mention.py`; a new channel without a mapping falls back to its call sign (the text before ` (`).
+
+**Caveats.**
+- The extractor automates Critical Mention's website, not an official API. When their UI changes (menus, CSS classes), steps can time out; screenshots and page HTML are saved to `logs/extractor_debug/`. Check that automated access is allowed under your account's terms before using it.
+- A full day for six channels takes a while: each result page is added to the report with deliberate pauses.
 
 ---
 
