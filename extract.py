@@ -21,6 +21,7 @@ from extractor.critical_mention import (
     DATE_FORMAT,
     INPUT_DIR,
     REPO_ROOT,
+    SCHEDULE_PATH,
     SLOT_MODES,
     build_slots,
     check_export,
@@ -43,9 +44,11 @@ def parse_args():
     parser.add_argument("--date_end", type=str, help='End, UK time:   "MM/DD/YYYY HH:MM AM/PM"')
     parser.add_argument("--headless", type=str, default="True", choices=["True", "False"],
                         help="Run the browser without a window (default True)")
-    parser.add_argument("--slots", type=str, default="full", choices=SLOT_MODES,
-                        help="full: whole range per channel (default); "
-                             "schedule: only the news windows in config/news_sched.csv")
+    parser.add_argument("--slots", type=str, default="schedule", choices=SLOT_MODES,
+                        help="schedule (default): only each channel's windows in config/news_sched.csv; "
+                             "full: the whole range for every channel")
+    parser.add_argument("--max_parallel", type=int, default=6,
+                        help="Channels searched at the same time, one browser tab each (default 6)")
     parser.add_argument("--channels", nargs="+", metavar="NAME",
                         help="Only these channels, by call sign (e.g. BBC2 BBCR4FM LBC). Default: every "
                              "channel in config/news_sched.csv. Channels outside the schedule need --slots full")
@@ -107,8 +110,26 @@ def diarize(csv_path: str, limit, test) -> int:
     return subprocess.call(cmd, cwd=REPO_ROOT)
 
 
+def warn_if_schedule_stale():
+    """news_sched.csv is generated from the xlsx; say so if they no longer match."""
+    try:
+        from extractor.build_schedule import XLSX_PATH, build
+        import pandas as pd
+        if not os.path.exists(XLSX_PATH):
+            return
+        rows, _ = build(XLSX_PATH)
+        csv_rows = pd.read_csv(SCHEDULE_PATH, dtype=str)[["day", "channel", "start", "end"]]
+        fresh = [(r["day"], r["channel"], r["start"].strftime("%H:%M:%S"), r["end"].strftime("%H:%M:%S")) for r in rows]
+        if sorted(fresh) != sorted(map(tuple, csv_rows.values.tolist())):
+            print("[WARNING] config/news_sched.csv does not match Broadcast_Monitoring_Schedule_Merged.xlsx. "
+                  "Run: python -m extractor.build_schedule")
+    except Exception as e:  # never block an extraction on this check
+        print(f"[WARNING] Could not compare news_sched.csv with the xlsx: {e}")
+
+
 def main() -> int:
     args = parse_args()
+    warn_if_schedule_stale()
     schedule = load_schedule()
 
     if args.check:
@@ -127,7 +148,7 @@ def main() -> int:
         return 2
     slots = build_slots(schedule, args.start, args.end, args.slots, channels)
     start_str, end_str = args.start.strftime(DATE_FORMAT), args.end.strftime(DATE_FORMAT)
-    report_name = f"Auto {start_str}-{end_str}" + (" schedule" if args.slots == "schedule" else "")
+    report_name = f"Auto {start_str}-{end_str}" + (" full" if args.slots == "full" else "")
 
     print(f"[INFO] Range: {start_str} -> {end_str} (UK time), slots={args.slots}, headless={args.headless}")
     print(f"[INFO] Will save as: data/input/{export_filename(args.start, args.end, args.slots)}")
@@ -146,6 +167,7 @@ def main() -> int:
     try:
         csv_path = asyncio.run(run(args.start, args.end, slots, report_name,
                                    headless=args.headless == "True", save_dir=INPUT_DIR,
+                                   max_parallel=args.max_parallel,
                                    filename=export_filename(args.start, args.end, args.slots)))
     except EnvironmentError as e:
         print(f"[ERROR] {e}")

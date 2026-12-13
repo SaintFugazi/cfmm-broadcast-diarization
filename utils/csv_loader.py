@@ -86,9 +86,13 @@ class CSVLoader:
     def _filter_news_schedule(df: pd.DataFrame, schedule: dict) -> pd.DataFrame:
         """Drop rows whose Broadcast Time falls outside all news windows for (day, channel).
 
-        Rows with an unparseable date or time, or whose channel has no entry in the
-        schedule, are kept (conservative — unknown = no filter applied).
+        Rows with an unparseable date or time, or whose channel does not appear in the
+        schedule at all, are kept (conservative — unknown = no filter applied). A channel
+        that is in the schedule but has no windows on that weekday (e.g. a weekday-only
+        programme on a Saturday) is dropped.
         """
+        known_channels = {channel for _, channel in schedule}
+
         def in_schedule(row):
             date = row['Broadcast Date']
             t = row['Broadcast Time']
@@ -97,11 +101,11 @@ class CSVLoader:
             if pd.isna(date) or t is None:
                 return True
 
-            key = (date.day_name(), channel)
-            if key not in schedule:
+            if channel not in known_channels:
                 return True
 
-            return any(start <= t <= end for start, end in schedule[key])
+            windows = schedule.get((date.day_name(), channel), [])
+            return any(start <= t <= end for start, end in windows)
 
         mask = df.apply(in_schedule, axis=1)
         kept = int(mask.sum())

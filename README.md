@@ -59,7 +59,8 @@ cfmm-broadcast-diarization/
 │
 ├── config/
 │   ├── constants.py            # All tunable settings (concurrency, costs, thresholds, etc.)
-│   └── news_sched.csv          # News broadcast schedule: filters input rows and lists the channels to extract
+│   ├── Broadcast_Monitoring_Schedule_Merged.xlsx  # Monitoring schedule (edit this)
+│   └── news_sched.csv          # Generated from the xlsx: what extract.py searches and ingest filters on
 │
 ├── prompts/                    # YAML prompt templates for each Gemini agent
 ├── model/                      # DeBERTa checkpoint (not tracked in git)
@@ -113,10 +114,10 @@ Broadcast Date, Broadcast Time, Program Title, Channel Name, Plain Text
 
 ## Extracting from Critical Mention
 
-`extract.py` logs in to the Critical Mention web app with Playwright, creates a report, searches each channel in `config/news_sched.csv` (TV → Europe → United Kingdom), adds every result page to the report, and downloads it as CSV into `data/input/`. It then checks the file has the required columns and prints the `main.py` command to run.
+`extract.py` logs in to the Critical Mention web app with Playwright, creates a report, searches each channel's scheduled time windows from `config/news_sched.csv` (TV or Radio → Europe → United Kingdom → channel), adds every result page to the report, and downloads it as CSV into `data/input/`. It then checks the file has the required columns and prints the `main.py` command to run.
 
 ```bash
-# Yesterday (UK time), 12:00 AM → 11:59 PM, every scheduled channel
+# Yesterday (UK time): every scheduled channel, only its scheduled windows
 python extract.py
 
 # A specific range (UK time)
@@ -130,7 +131,8 @@ python extract.py --diarize --limit 50 --test relevance
 | Flag | Description |
 |------|-------------|
 | `--date_start`, `--date_end` | Range to search, `"MM/DD/YYYY HH:MM AM/PM"`, UK time. Give both or neither (default: yesterday) |
-| `--slots full\|schedule` | `full` (default): search the whole range for each channel; the ingest step filters to news windows later. `schedule`: search only the news windows from `news_sched.csv` (fewer clips, more searches) |
+| `--slots schedule\|full` | `schedule` (default): search only each channel's windows from `news_sched.csv` that fall in the range. `full`: search the whole range for every channel; the ingest step still filters to the windows |
+| `--max_parallel <n>` | Channels searched at the same time, one browser tab each (default 6) |
 | `--headless True\|False` | `False` opens a visible browser window, useful when something breaks |
 | `--diarize` | After a successful download, run `main.py` on it |
 | `--channels <name> …` | Only these channels, by call sign (e.g. `--channels BBC2 BBCR4FM LBC`). Default: every channel in `news_sched.csv`. Channels not in the schedule need `--slots full` |
@@ -138,9 +140,18 @@ python extract.py --diarize --limit 50 --test relevance
 | `--list_channels` | Log in and save the TV and Radio channel lists (Europe → United Kingdom) to `logs/cm_channels/`. Read-only: creates no report, ticks no station, runs no search |
 | `--check <csv>` | Check an existing CSV's columns and channels against the pipeline; no login |
 
-The downloaded file is named after the broadcast range, not the download date: `critical_mention_2026-12-12.csv` for a whole day, `critical_mention_2026-12-12_1300-1400.csv` for part of one, `critical_mention_2026-12-10_to_2026-12-12.csv` for several days, with `_schedule` added for `--slots schedule`. `--dry_run` prints the name. If it already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_2026-12-12`.
+The downloaded file is named after the broadcast range, not the download date: `critical_mention_2026-12-12.csv` for a whole day, `critical_mention_2026-12-12_1300-1400.csv` for part of one, `critical_mention_2026-12-10_to_2026-12-12.csv` for several days, with `_full` added for `--slots full`. `--dry_run` prints the name. If it already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_2026-12-12`.
 
-**Channels.** By default the channel list comes from `config/news_sched.csv`, the same file the ingest step filters on, so adding or removing a channel there changes both. `CHANNEL_TARGETS` in `extractor/critical_mention.py` maps each channel to its media type (TV or Radio) and its label in Critical Mention's channel tree; `--list_channels` shows the labels available. Supported so far: the six original TV channels, BBC Two, and radio stations BBC Radio 4 (`BBCR4FM`), 5 Live (`BBCR5L`), World Service (`BBCWS`), LBC (`LBC FM`), LBC News (`LBC AM`) and Times Radio. Radio is not in `news_sched.csv` yet, so extract it with `--channels` (e.g. `--channels BBCR4FM BBCR5L BBCWS LBC "LBC News" "Times Radio"`); until it is, the ingest step keeps every radio row rather than filtering it to news windows.
+**Schedule.** `config/Broadcast_Monitoring_Schedule_Merged.xlsx` is the schedule to edit (one row per programme: Channel, Programme, Day, Start, End). `config/news_sched.csv` is generated from it, and both the extractor (which windows to search) and the ingest step (which rows to keep) read the CSV. After editing the xlsx, regenerate it:
+
+```bash
+python -m extractor.build_schedule --check   # preview
+python -m extractor.build_schedule           # write config/news_sched.csv
+```
+
+`extract.py` warns when the CSV no longer matches the xlsx. Conversion rules: a blank Day means every day; `Mon–Fri` style ranges, single days, `Weeknights` (Mon–Fri) and `Weekend` (Sat–Sun) are understood; a slot that runs past midnight (e.g. 22:00–01:00) is split across the two days; channel codes (`BBC1LDN`, `GB News`, `LBC`, …) become the channel names Critical Mention exports use. Rows without times are skipped with a warning unless `DEFAULT_TIMES` in `extractor/build_schedule.py` covers them: Sky News *Politics Hub* (Mon–Fri 18:00–23:59) and GB News *Other opinion shows* (Sat–Sun 18:00–23:59) until real times are filled in the xlsx. At ingest, rows from a channel the schedule doesn't list at all are kept; rows from a listed channel outside its windows (including days it has none) are dropped.
+
+**Channels.** `CHANNEL_TARGETS` in `extractor/critical_mention.py` maps each channel to its media type (TV or Radio) and its label in Critical Mention's channel tree; `--list_channels` shows the labels available. Supported: BBC One London, BBC Two, ITV London, Channel 4, Channel 5, Sky News, GB News, and radio stations BBC Radio 4 (`BBCR4FM`), 5 Live (`BBCR5L`), World Service (`BBCWS`), LBC (`LBC FM`), LBC News (`LBC AM`) and Times Radio. A new channel needs a `CHANNEL_TARGETS` entry before it can go in the xlsx.
 
 **Caveats.**
 - The extractor automates Critical Mention's website, not an official API. When their UI changes (menus, CSS classes), steps can time out; screenshots and page HTML are saved to `logs/extractor_debug/`. Check that automated access is allowed under your account's terms before using it.

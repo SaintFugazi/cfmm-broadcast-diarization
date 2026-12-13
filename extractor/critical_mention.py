@@ -151,10 +151,10 @@ def build_slots(schedule, start: datetime, end: datetime, mode: str = "full",
                 channels: Optional[List[str]] = None) -> Dict[str, List[Slot]]:
     """Search slots per channel.
 
-    full:     one slot covering [start, end] for every scheduled channel. The ingest
-              step drops rows outside the news windows anyway.
-    schedule: only the news windows from news_sched.csv that fall inside [start, end],
-              per weekday; overlapping windows are merged. Fewer clips, more searches.
+    schedule: (default) only the windows from news_sched.csv that fall inside [start, end],
+              per weekday; overlapping windows are merged.
+    full:     one slot covering [start, end] for every channel; the ingest step still
+              filters to the schedule windows afterwards.
     """
     channels = channels or scheduled_channels(schedule)
     if mode == "full":
@@ -193,7 +193,7 @@ def export_filename(start: datetime, end: datetime, slot_mode: str = "full") -> 
     Part of one day      -> critical_mention_2026-12-12_1300-1400.csv
     Several whole days   -> critical_mention_2026-12-10_to_2026-12-12.csv
     Otherwise            -> critical_mention_2026-12-10_1800_to_2026-12-12_0600.csv
-    --slots schedule adds _schedule before .csv.
+    --slots full adds _full before .csv (schedule windows are the default).
     """
     whole_days = start.strftime("%H:%M") == "00:00" and end.strftime("%H:%M") == "23:59"
     if start.date() == end.date():
@@ -204,7 +204,7 @@ def export_filename(start: datetime, end: datetime, slot_mode: str = "full") -> 
         name = f"{start:%Y-%m-%d}_to_{end:%Y-%m-%d}"
     else:
         name = f"{start:%Y-%m-%d_%H%M}_to_{end:%Y-%m-%d_%H%M}"
-    suffix = "_schedule" if slot_mode == "schedule" else ""
+    suffix = "_full" if slot_mode == "full" else ""
     return f"critical_mention_{name}{suffix}.csv"
 
 
@@ -668,6 +668,7 @@ async def run(
     headless: bool = True,
     save_dir: str = INPUT_DIR,
     filename: Optional[str] = None,
+    max_parallel: int = 6,
 ) -> Optional[str]:
     """Log in, build the report, download it as CSV. Returns the saved path, or None on failure."""
     username, password = load_credentials()
@@ -686,10 +687,18 @@ async def run(
 
             channels = list(slots)
             print(f"[INFO] Processing channels: {[search_label(c) for c in channels]}")
-            tasks = []
-            for channel in channels:
-                page = await context.new_page()
-                tasks.append(_process_channel(page, channel, slots[channel], report_name))
+            # At most max_parallel channel tabs at once (13 channels would otherwise open 13 tabs).
+            sem = asyncio.Semaphore(max(1, max_parallel))
+
+            async def worker(channel):
+                async with sem:
+                    page = await context.new_page()
+                    try:
+                        await _process_channel(page, channel, slots[channel], report_name)
+                    finally:
+                        await page.close()
+
+            tasks = [worker(channel) for channel in channels]
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for channel, result in zip(channels, results):
