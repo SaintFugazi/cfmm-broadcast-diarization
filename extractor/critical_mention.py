@@ -20,6 +20,7 @@ to logs/extractor_debug/ when a step fails.
 import asyncio
 import os
 import random
+import re
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -43,17 +44,31 @@ CM_SEARCH_URL = "https://app.criticalmention.com/app/#/search"
 DATE_FORMAT = "%m/%d/%Y %I:%M %p"
 BRITISH_TZ = ZoneInfo("Europe/London")
 
-# news_sched.csv (and the exported CSV's "Channel Name") use the full channel name;
-# the channel tree in Critical Mention's search filter is matched on these labels.
-# A schedule channel missing here falls back to its call sign (text before " (").
-CHANNEL_SEARCH_LABELS = {
-    "BBC1LDN (BBC One London)": "BBC1LDN",
-    "ITV1LON (ITV)": "ITV1LON",
-    "C4 (Channel 4)": "C4 (Channel 4)",  # full label: bare "C4" would also match other channels
-    "CH5 (5)": "CH5",
-    "SKYNEWS (Sky News)": "SKYNEWS",
-    "GBNUK (GB News)": "GBNUK",
+# Channel -> (media type, label in Critical Mention's channel tree under Europe -> United Kingdom).
+# Keys are the "Channel Name" values in exported CSVs, which news_sched.csv also uses.
+# TV labels are matched as substrings (as in the original script); radio labels exactly.
+# Labels come from `extract.py --list_channels` (TV) and the Radio filter screenshot.
+CHANNEL_TARGETS = {
+    "BBC1LDN (BBC One London)": ("TV", "BBC1LDN"),
+    "ITV1LON (ITV)": ("TV", "ITV1LON"),
+    "C4 (Channel 4)": ("TV", "C4 (Channel 4)"),
+    "CH5 (5)": ("TV", "CH5"),
+    "SKYNEWS (Sky News)": ("TV", "SKYNEWS"),
+    "GBNUK (GB News)": ("TV", "GBNUK"),
+    # Full label: "BBC2" alone also matches BBC2NI and BBC2WALES.
+    "BBC2 (BBC Two)": ("TV", "BBC2 (BBC Two)"),
+    # Radio. Keys are provisional: the CSV "Channel Name" for radio is not confirmed yet
+    # (run a short radio extraction and `extract.py --check` it, then fix keys + schedule).
+    "BBCR4FM": ("Radio", "BBCR4FM (BBC) 'BBC RADIO 4'"),
+    "BBCR5L": ("Radio", "BBCR5L (BBC) 'BBC RADIO 5 LIVE'"),
+    "BBCWS": ("Radio", "BBCWS (BBC) 'BBC World Service'"),
+    "LBC": ("Radio", "LBC FM (LBC)"),
+    "LBC News": ("Radio", "LBC AM (LBC News)"),
+    # Times Radio: label not seen yet; add it after the next --list_channels run.
 }
+
+# jstree root node of each media type's channel tree on the search page.
+TREE_ROOTS = {"TV": "tv-channels-root-node", "Radio": "radio-channels-root-node"}
 
 SLOT_MODES = ("full", "schedule")
 
@@ -83,8 +98,31 @@ def scheduled_channels(schedule: Dict[Tuple[str, str], list]) -> List[str]:
     return list(dict.fromkeys(channel for _, channel in schedule))
 
 
+def search_target(channel: str) -> Tuple[str, str]:
+    """(media type, tree label); unknown channels fall back to TV + call sign."""
+    return CHANNEL_TARGETS.get(channel, ("TV", channel.split(" (")[0]))
+
+
 def search_label(channel: str) -> str:
-    return CHANNEL_SEARCH_LABELS.get(channel, channel.split(" (")[0])
+    return search_target(channel)[1]
+
+
+def resolve_channels(names: List[str]) -> List[str]:
+    """Map --channels arguments to CHANNEL_TARGETS keys.
+
+    Accepts the full key ("BBC2 (BBC Two)"), its call sign ("BBC2"), or the tree label,
+    case-insensitively.
+    """
+    resolved = []
+    for name in names:
+        n = name.strip().lower()
+        match = next((k for k, (_, label) in CHANNEL_TARGETS.items()
+                      if n in (k.lower(), k.split(" (")[0].lower(), label.lower())), None)
+        if not match:
+            known = ", ".join(k.split(" (")[0] for k in CHANNEL_TARGETS)
+            raise ValueError(f"Unknown channel {name!r}. Known: {known}")
+        resolved.append(match)
+    return list(dict.fromkeys(resolved))
 
 
 def default_range() -> Tuple[datetime, datetime]:
@@ -103,7 +141,8 @@ def _merge_windows(windows):
     return merged
 
 
-def build_slots(schedule, start: datetime, end: datetime, mode: str = "full") -> Dict[str, List[Slot]]:
+def build_slots(schedule, start: datetime, end: datetime, mode: str = "full",
+                channels: Optional[List[str]] = None) -> Dict[str, List[Slot]]:
     """Search slots per channel.
 
     full:     one slot covering [start, end] for every scheduled channel. The ingest
@@ -111,7 +150,7 @@ def build_slots(schedule, start: datetime, end: datetime, mode: str = "full") ->
     schedule: only the news windows from news_sched.csv that fall inside [start, end],
               per weekday; overlapping windows are merged. Fewer clips, more searches.
     """
-    channels = scheduled_channels(schedule)
+    channels = channels or scheduled_channels(schedule)
     if mode == "full":
         slot = (start.strftime(DATE_FORMAT), end.strftime(DATE_FORMAT))
         return {ch: [slot] for ch in channels}
@@ -377,21 +416,30 @@ async def _download_report(page, report_name: str, save_dir: str, filename: Opti
 
 async def _search_slot(page, channel: str, slot_start: str, slot_end: str, report_name: str):
     """Filter one channel to one time slot and add all results to the report."""
-    label = search_label(channel)
+    media, label = search_target(channel)
     await page.goto(CM_SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
     await human_delay(800, 1500)
 
-    # Filtering: TV -> Europe -> United Kingdom -> channel
-    await page.click(".media-type-forms__inner span.font--bold:has-text('TV')")
+    # Open the media type's section (this only expands the panel; it does not change selection).
+    await page.click(f".media-type-forms__inner span.font--bold:text-is('{media}')")
 
     if await page.query_selector("span.collapse-button-text:has-text('Collapse All')"):
         await page.click("span.collapse-button-text:has-text('Collapse All')")
 
-    await page.click("li#channelSetId-498_Europe i.jstree-icon.jstree-ocl")
-    await page.click("li#None-United_Kingdom i.jstree-icon.jstree-ocl")
-
-    locator = page.locator("#None-United_Kingdom a.jstree-anchor", has_text=label)
-    await locator.wait_for(timeout=500)
+    if media == "TV":
+        # Unchanged from the original script: Europe -> United Kingdom by node id.
+        await page.click("li#channelSetId-498_Europe i.jstree-icon.jstree-ocl")
+        await page.click("li#None-United_Kingdom i.jstree-icon.jstree-ocl")
+        locator = page.locator("#None-United_Kingdom a.jstree-anchor", has_text=label)
+        await locator.wait_for(timeout=500)
+    else:
+        # Radio has its own tree (ids differ), so find the nodes by label inside it.
+        root = TREE_ROOTS[media]
+        for node in ("Europe", "United Kingdom"):
+            await _expand_node(page, node, root)
+        exact = re.compile(rf"^\s*{re.escape(label)}\s*$")
+        locator = page.locator(f"#{root} a.jstree-anchor").filter(has_text=exact).first
+        await locator.wait_for(timeout=10000)
     await locator.click()
     await human_delay()
 
@@ -455,7 +503,7 @@ LIST_MEDIA_TYPES = ("TV", "Radio")
 
 # Every visible jstree node: id, depth, label, open/closed/leaf, selected.
 _DUMP_TREE_JS = r"""
-() => [...document.querySelectorAll('li.jstree-node')]
+(root) => [...(root ? (document.getElementById(root) || document) : document).querySelectorAll('li.jstree-node')]
   .filter(li => li.offsetParent !== null)
   .map(li => {
     const a = li.querySelector(':scope > a.jstree-anchor');
@@ -474,8 +522,10 @@ _DUMP_TREE_JS = r"""
 
 # Click the open/close toggle of the first visible, closed node whose label starts with `text`.
 _EXPAND_JS = r"""
-(text) => {
-  const lis = [...document.querySelectorAll('li.jstree-node.jstree-closed')]
+([root, text]) => {
+  const scope = root ? document.getElementById(root) : document;
+  if (!scope) return null;
+  const lis = [...scope.querySelectorAll('li.jstree-node.jstree-closed')]
     .filter(li => li.offsetParent !== null);
   for (const li of lis) {
     const a = li.querySelector(':scope > a.jstree-anchor');
@@ -489,8 +539,9 @@ _EXPAND_JS = r"""
 """
 
 
-async def _expand_node(page, text: str) -> Optional[str]:
-    node_id = await page.evaluate(_EXPAND_JS, text)
+async def _expand_node(page, text: str, root: Optional[str] = None) -> Optional[str]:
+    """Open the first visible closed node labelled `text`, inside tree `root` if given."""
+    node_id = await page.evaluate(_EXPAND_JS, [root, text])
     await asyncio.sleep(3)  # children may load lazily
     return node_id
 
@@ -516,10 +567,11 @@ async def _dump_media_type(page, media_type: str, ts: str) -> dict:
         await page.click("span.collapse-button-text:has-text('Collapse All')")
         await asyncio.sleep(2)
 
+    root = TREE_ROOTS.get(media_type)
     for node in ("Europe", "United Kingdom"):
-        result["expanded"][node] = await _expand_node(page, node)
+        result["expanded"][node] = await _expand_node(page, node, root)
 
-    result["nodes"] = await page.evaluate(_DUMP_TREE_JS)
+    result["nodes"] = await page.evaluate(_DUMP_TREE_JS, root)
 
     stem = os.path.join(CHANNELS_DIR, f"{media_type.lower()}_{ts}")
     try:

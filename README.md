@@ -133,12 +133,14 @@ python extract.py --diarize --limit 50 --test relevance
 | `--slots full\|schedule` | `full` (default): search the whole range for each channel; the ingest step filters to news windows later. `schedule`: search only the news windows from `news_sched.csv` (fewer clips, more searches) |
 | `--headless True\|False` | `False` opens a visible browser window, useful when something breaks |
 | `--diarize` | After a successful download, run `main.py` on it |
+| `--channels <name> …` | Only these channels, by call sign (e.g. `--channels BBC2 BBCR4FM LBC`). Default: every channel in `news_sched.csv`. Channels not in the schedule need `--slots full` |
 | `--dry_run` | Print the channels and search slots, then exit without logging in |
+| `--list_channels` | Log in and save the TV and Radio channel lists (Europe → United Kingdom) to `logs/cm_channels/`. Read-only: creates no report, ticks no station, runs no search |
 | `--check <csv>` | Check an existing CSV's columns and channels against the pipeline; no login |
 
 The downloaded file is named after the broadcast range, not the download date: `critical_mention_2026-12-12.csv` for a whole day, `critical_mention_2026-12-12_1300-1400.csv` for part of one, `critical_mention_2026-12-10_to_2026-12-12.csv` for several days, with `_schedule` added for `--slots schedule`. `--dry_run` prints the name. If it already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_2026-12-12`.
 
-**Channels.** The channel list comes from `config/news_sched.csv`, the same file the ingest step filters on, so adding or removing a channel there changes both. The label used in Critical Mention's channel tree is mapped in `CHANNEL_SEARCH_LABELS` in `extractor/critical_mention.py`; a new channel without a mapping falls back to its call sign (the text before ` (`).
+**Channels.** By default the channel list comes from `config/news_sched.csv`, the same file the ingest step filters on, so adding or removing a channel there changes both. `CHANNEL_TARGETS` in `extractor/critical_mention.py` maps each channel to its media type (TV or Radio) and its label in Critical Mention's channel tree; `--list_channels` shows the labels available. Supported so far: the six original TV channels, BBC Two, and radio stations BBC Radio 4 (`BBCR4FM`), 5 Live (`BBCR5L`), World Service (`BBCWS`), LBC and LBC News. Times Radio is not mapped yet. Radio channel names in exported CSVs are still unconfirmed, so radio is not in `news_sched.csv` yet; use `--channels` to extract it.
 
 **Caveats.**
 - The extractor automates Critical Mention's website, not an official API. When their UI changes (menus, CSS classes), steps can time out; screenshots and page HTML are saved to `logs/extractor_debug/`. Check that automated access is allowed under your account's terms before using it.

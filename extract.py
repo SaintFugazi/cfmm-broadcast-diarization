@@ -28,6 +28,7 @@ from extractor.critical_mention import (
     list_channels,
     default_range,
     load_schedule,
+    resolve_channels,
     run,
     scheduled_channels,
     search_label,
@@ -45,6 +46,9 @@ def parse_args():
     parser.add_argument("--slots", type=str, default="full", choices=SLOT_MODES,
                         help="full: whole range per channel (default); "
                              "schedule: only the news windows in config/news_sched.csv")
+    parser.add_argument("--channels", nargs="+", metavar="NAME",
+                        help="Only these channels, by call sign (e.g. BBC2 BBCR4FM LBC). Default: every "
+                             "channel in config/news_sched.csv. Channels outside the schedule need --slots full")
     parser.add_argument("--diarize", action="store_true",
                         help="After a successful download, run main.py on it")
     parser.add_argument("--limit", type=int, default=None, help="Passed to main.py with --diarize")
@@ -116,7 +120,12 @@ def main() -> int:
             print(f"[ERROR] {e}")
             return 1
 
-    slots = build_slots(schedule, args.start, args.end, args.slots)
+    try:
+        channels = resolve_channels(args.channels) if args.channels else None
+    except ValueError as e:
+        print(f"[ERROR] {e}")
+        return 2
+    slots = build_slots(schedule, args.start, args.end, args.slots, channels)
     start_str, end_str = args.start.strftime(DATE_FORMAT), args.end.strftime(DATE_FORMAT)
     report_name = f"Auto {start_str}-{end_str}" + (" schedule" if args.slots == "schedule" else "")
 
@@ -124,14 +133,14 @@ def main() -> int:
     print(f"[INFO] Will save as: data/input/{export_filename(args.start, args.end, args.slots)}")
     for channel, ch_slots in slots.items():
         print(f"[INFO]   {search_label(channel):<16} {len(ch_slots)} slot(s)")
+    if not slots:
+        print("[ERROR] No channels/slots to search in this range (check config/news_sched.csv; channels outside it need --slots full).")
+        return 1
     if args.dry_run:
         for channel, ch_slots in slots.items():
             for s, e in ch_slots:
                 print(f"         {search_label(channel):<16} {s} -> {e}")
         return 0
-    if not slots:
-        print("[ERROR] No channels/slots to search in this range (check config/news_sched.csv).")
-        return 1
 
     t0 = time.time()
     try:
