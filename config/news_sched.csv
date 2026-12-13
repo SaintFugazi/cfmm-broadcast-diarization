@@ -1,95 +1,238 @@
-day,channel,start,end
-Sunday,BBC1LDN (BBC One London),06:00:00,10:30:00
-Sunday,BBC1LDN (BBC One London),12:00:00,14:00:00
-Sunday,BBC1LDN (BBC One London),16:00:00,19:00:00
-Sunday,BBC1LDN (BBC One London),22:00:00,23:00:00
-Sunday,C4 (Channel 4),18:00:00,19:00:00
-Sunday,CH5 (5),18:00:00,19:00:00
-Sunday,GBNUK (GB News),00:00:00,23:59:00
-Sunday,ITV1LON (ITV),09:25:00,09:30:00
-Sunday,ITV1LON (ITV),12:00:00,14:00:00
-Sunday,ITV1LON (ITV),17:00:00,19:00:00
-Sunday,ITV1LON (ITV),22:00:00,23:00:00
-Sunday,SKYNEWS (Sky News),00:00:00,23:59:00
-Monday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Monday,BBC1LDN (BBC One London),13:00:00,23:30:00
-Monday,C4 (Channel 4),12:05:00,12:10:00
-Monday,C4 (Channel 4),19:00:00,20:00:00
-Monday,CH5 (5),12:30:00,13:00:00
-Monday,CH5 (5),18:30:00,20:10:00
-Monday,GBNUK (GB News),00:00:00,23:59:00
-Monday,ITV1LON (ITV),06:00:00,09:30:00
-Monday,ITV1LON (ITV),10:00:00,10:30:00
-Monday,ITV1LON (ITV),10:00:00,11:00:00
-Monday,ITV1LON (ITV),12:00:00,14:00:00
-Monday,ITV1LON (ITV),17:00:00,19:00:00
-Monday,ITV1LON (ITV),22:00:00,22:30:00
-Monday,SKYNEWS (Sky News),00:00:00,23:59:00
-Tuesday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Tuesday,BBC1LDN (BBC One London),13:00:00,23:30:00
-Tuesday,C4 (Channel 4),12:05:00,12:10:00
-Tuesday,C4 (Channel 4),19:00:00,20:00:00
-Tuesday,CH5 (5),12:30:00,13:00:00
-Tuesday,CH5 (5),18:30:00,20:10:00
-Tuesday,GBNUK (GB News),00:00:00,23:59:00
-Tuesday,ITV1LON (ITV),06:00:00,09:30:00
-Tuesday,ITV1LON (ITV),10:00:00,10:30:00
-Tuesday,ITV1LON (ITV),10:00:00,11:00:00
-Tuesday,ITV1LON (ITV),12:00:00,14:00:00
-Tuesday,ITV1LON (ITV),17:00:00,19:00:00
-Tuesday,ITV1LON (ITV),22:00:00,22:30:00
-Tuesday,SKYNEWS (Sky News),00:00:00,23:59:00
-Wednesday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Wednesday,BBC1LDN (BBC One London),13:00:00,23:30:00
-Wednesday,C4 (Channel 4),12:05:00,12:10:00
-Wednesday,C4 (Channel 4),19:00:00,20:00:00
-Wednesday,CH5 (5),12:30:00,13:00:00
-Wednesday,CH5 (5),18:30:00,20:10:00
-Wednesday,GBNUK (GB News),00:00:00,23:59:00
-Wednesday,ITV1LON (ITV),06:00:00,09:30:00
-Wednesday,ITV1LON (ITV),10:00:00,10:30:00
-Wednesday,ITV1LON (ITV),10:00:00,11:00:00
-Wednesday,ITV1LON (ITV),12:00:00,14:00:00
-Wednesday,ITV1LON (ITV),17:00:00,19:00:00
-Wednesday,ITV1LON (ITV),22:00:00,22:30:00
-Wednesday,SKYNEWS (Sky News),00:00:00,23:59:00
-Thursday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Thursday,BBC1LDN (BBC One London),13:00:00,23:30:00
-Thursday,C4 (Channel 4),12:05:00,12:10:00
-Thursday,C4 (Channel 4),19:00:00,20:00:00
-Thursday,CH5 (5),12:30:00,13:00:00
-Thursday,CH5 (5),18:30:00,20:10:00
-Thursday,GBNUK (GB News),00:00:00,23:59:00
-Thursday,ITV1LON (ITV),06:00:00,09:30:00
-Thursday,ITV1LON (ITV),10:00:00,10:30:00
-Thursday,ITV1LON (ITV),10:00:00,11:00:00
-Thursday,ITV1LON (ITV),12:00:00,14:00:00
-Thursday,ITV1LON (ITV),17:00:00,19:00:00
-Thursday,ITV1LON (ITV),22:00:00,22:30:00
-Thursday,SKYNEWS (Sky News),00:00:00,23:59:00
-Friday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Friday,BBC1LDN (BBC One London),13:00:00,23:30:00
-Friday,C4 (Channel 4),12:05:00,12:10:00
-Friday,C4 (Channel 4),19:00:00,20:00:00
-Friday,CH5 (5),12:30:00,13:00:00
-Friday,CH5 (5),18:30:00,20:10:00
-Friday,GBNUK (GB News),00:00:00,23:59:00
-Friday,ITV1LON (ITV),06:00:00,09:30:00
-Friday,ITV1LON (ITV),10:00:00,10:30:00
-Friday,ITV1LON (ITV),10:00:00,11:00:00
-Friday,ITV1LON (ITV),12:00:00,14:00:00
-Friday,ITV1LON (ITV),17:00:00,19:00:00
-Friday,ITV1LON (ITV),22:00:00,22:30:00
-Friday,SKYNEWS (Sky News),00:00:00,23:59:00
-Saturday,BBC1LDN (BBC One London),06:00:00,10:00:00
-Saturday,BBC1LDN (BBC One London),12:00:00,14:00:00
-Saturday,BBC1LDN (BBC One London),16:00:00,19:00:00
-Saturday,BBC1LDN (BBC One London),22:00:00,23:00:00
-Saturday,C4 (Channel 4),18:00:00,18:30:00
-Saturday,CH5 (5),18:00:00,19:00:00
-Saturday,GBNUK (GB News),00:00:00,23:59:00
-Saturday,ITV1LON (ITV),09:25:00,09:30:00
-Saturday,ITV1LON (ITV),12:00:00,14:00:00
-Saturday,ITV1LON (ITV),18:00:00,20:00:00
-Saturday,ITV1LON (ITV),22:00:00,23:30:00
-Saturday,SKYNEWS (Sky News),00:00:00,23:59:00
+day,channel,start,end,programme
+Monday,BBC1LDN (BBC One London),06:00:00,09:15:00,BBC Breakfast
+Monday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Monday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Monday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Monday,BBC2 (BBC Two),12:15:00,13:00:00,Politics Live
+Monday,BBC2 (BBC Two),22:30:00,23:00:00,Newsnight
+Monday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Monday,BBCR4FM (BBC),13:00:00,13:45:00,The World at One
+Monday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Monday,BBCR4FM (BBC),22:00:00,22:45:00,The World Tonight
+Monday,BBCR5L (BBC),06:00:00,09:00:00,5 Live Breakfast
+Monday,BBCR5L (BBC),09:00:00,11:00:00,Mid-morning phone-in
+Monday,BBCR5L (BBC),16:00:00,19:00:00,5 Live Drive
+Monday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Monday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Monday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Monday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Monday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Monday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Monday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Monday,ITV1LON (ITV),06:00:00,09:00:00,Good Morning Britain
+Monday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Monday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Monday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Monday,LBC AM (LBC News),06:00:00,10:00:00,LBC News Breakfast
+Monday,LBC FM (LBC),07:00:00,10:00:00,Nick Ferrari at Breakfast
+Monday,LBC FM (LBC),10:00:00,13:00:00,James O'Brien
+Monday,LBC FM (LBC),13:00:00,16:00:00,Shelagh Fogarty
+Monday,LBC FM (LBC),16:00:00,18:00:00,Drive
+Monday,LBC FM (LBC),19:00:00,22:00:00,Evening show
+Monday,LBC FM (LBC),22:00:00,23:59:00,Late Nights with Ben Kentish
+Monday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Monday,SKYNEWS (Sky News),18:00:00,23:59:00,Politics Hub
+Monday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Monday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Monday,Times Radio,06:00:00,09:00:00,Breakfast
+Monday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Tuesday,BBC1LDN (BBC One London),06:00:00,09:15:00,BBC Breakfast
+Tuesday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Tuesday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Tuesday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Tuesday,BBC2 (BBC Two),12:15:00,13:00:00,Politics Live
+Tuesday,BBC2 (BBC Two),22:30:00,23:00:00,Newsnight
+Tuesday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Tuesday,BBCR4FM (BBC),13:00:00,13:45:00,The World at One
+Tuesday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Tuesday,BBCR4FM (BBC),22:00:00,22:45:00,The World Tonight
+Tuesday,BBCR5L (BBC),06:00:00,09:00:00,5 Live Breakfast
+Tuesday,BBCR5L (BBC),09:00:00,11:00:00,Mid-morning phone-in
+Tuesday,BBCR5L (BBC),16:00:00,19:00:00,5 Live Drive
+Tuesday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Tuesday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Tuesday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Tuesday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Tuesday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Tuesday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Tuesday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Tuesday,ITV1LON (ITV),06:00:00,09:00:00,Good Morning Britain
+Tuesday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Tuesday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Tuesday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Tuesday,LBC AM (LBC News),06:00:00,10:00:00,LBC News Breakfast
+Tuesday,LBC FM (LBC),00:00:00,01:00:00,Late Nights with Ben Kentish (from Monday)
+Tuesday,LBC FM (LBC),07:00:00,10:00:00,Nick Ferrari at Breakfast
+Tuesday,LBC FM (LBC),10:00:00,13:00:00,James O'Brien
+Tuesday,LBC FM (LBC),13:00:00,16:00:00,Shelagh Fogarty
+Tuesday,LBC FM (LBC),16:00:00,18:00:00,Drive
+Tuesday,LBC FM (LBC),19:00:00,22:00:00,Evening show
+Tuesday,LBC FM (LBC),22:00:00,23:59:00,Late Nights with Ben Kentish
+Tuesday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Tuesday,SKYNEWS (Sky News),18:00:00,23:59:00,Politics Hub
+Tuesday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Tuesday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Tuesday,Times Radio,06:00:00,09:00:00,Breakfast
+Tuesday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Wednesday,BBC1LDN (BBC One London),06:00:00,09:15:00,BBC Breakfast
+Wednesday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Wednesday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Wednesday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Wednesday,BBC2 (BBC Two),12:15:00,13:00:00,Politics Live
+Wednesday,BBC2 (BBC Two),22:30:00,23:00:00,Newsnight
+Wednesday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Wednesday,BBCR4FM (BBC),13:00:00,13:45:00,The World at One
+Wednesday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Wednesday,BBCR4FM (BBC),20:00:00,20:45:00,The Moral Maze
+Wednesday,BBCR4FM (BBC),22:00:00,22:45:00,The World Tonight
+Wednesday,BBCR5L (BBC),06:00:00,09:00:00,5 Live Breakfast
+Wednesday,BBCR5L (BBC),09:00:00,11:00:00,Mid-morning phone-in
+Wednesday,BBCR5L (BBC),16:00:00,19:00:00,5 Live Drive
+Wednesday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Wednesday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Wednesday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Wednesday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Wednesday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Wednesday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Wednesday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Wednesday,ITV1LON (ITV),06:00:00,09:00:00,Good Morning Britain
+Wednesday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Wednesday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Wednesday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Wednesday,ITV1LON (ITV),22:45:00,23:45:00,Peston
+Wednesday,LBC AM (LBC News),06:00:00,10:00:00,LBC News Breakfast
+Wednesday,LBC FM (LBC),00:00:00,01:00:00,Late Nights with Ben Kentish (from Tuesday)
+Wednesday,LBC FM (LBC),07:00:00,10:00:00,Nick Ferrari at Breakfast
+Wednesday,LBC FM (LBC),10:00:00,13:00:00,James O'Brien
+Wednesday,LBC FM (LBC),13:00:00,16:00:00,Shelagh Fogarty
+Wednesday,LBC FM (LBC),16:00:00,18:00:00,Drive
+Wednesday,LBC FM (LBC),19:00:00,22:00:00,Evening show
+Wednesday,LBC FM (LBC),22:00:00,23:59:00,Late Nights with Ben Kentish
+Wednesday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Wednesday,SKYNEWS (Sky News),18:00:00,23:59:00,Politics Hub
+Wednesday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Wednesday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Wednesday,Times Radio,06:00:00,09:00:00,Breakfast
+Wednesday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Thursday,BBC1LDN (BBC One London),06:00:00,09:15:00,BBC Breakfast
+Thursday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Thursday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Thursday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Thursday,BBC1LDN (BBC One London),22:40:00,23:40:00,Question Time
+Thursday,BBC2 (BBC Two),12:15:00,13:00:00,Politics Live
+Thursday,BBC2 (BBC Two),22:30:00,23:00:00,Newsnight
+Thursday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Thursday,BBCR4FM (BBC),13:00:00,13:45:00,The World at One
+Thursday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Thursday,BBCR4FM (BBC),22:00:00,22:45:00,The World Tonight
+Thursday,BBCR5L (BBC),06:00:00,09:00:00,5 Live Breakfast
+Thursday,BBCR5L (BBC),09:00:00,11:00:00,Mid-morning phone-in
+Thursday,BBCR5L (BBC),16:00:00,19:00:00,5 Live Drive
+Thursday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Thursday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Thursday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Thursday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Thursday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Thursday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Thursday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Thursday,ITV1LON (ITV),06:00:00,09:00:00,Good Morning Britain
+Thursday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Thursday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Thursday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Thursday,LBC AM (LBC News),06:00:00,10:00:00,LBC News Breakfast
+Thursday,LBC FM (LBC),00:00:00,01:00:00,Late Nights with Ben Kentish (from Wednesday)
+Thursday,LBC FM (LBC),07:00:00,10:00:00,Nick Ferrari at Breakfast
+Thursday,LBC FM (LBC),10:00:00,13:00:00,James O'Brien
+Thursday,LBC FM (LBC),13:00:00,16:00:00,Shelagh Fogarty
+Thursday,LBC FM (LBC),16:00:00,18:00:00,Drive
+Thursday,LBC FM (LBC),19:00:00,22:00:00,Evening show
+Thursday,LBC FM (LBC),22:00:00,23:59:00,Late Nights with Ben Kentish
+Thursday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Thursday,SKYNEWS (Sky News),18:00:00,23:59:00,Politics Hub
+Thursday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Thursday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Thursday,Times Radio,06:00:00,09:00:00,Breakfast
+Thursday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Friday,BBC1LDN (BBC One London),06:00:00,09:15:00,BBC Breakfast
+Friday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Friday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Friday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Friday,BBC2 (BBC Two),12:15:00,13:00:00,Politics Live
+Friday,BBC2 (BBC Two),19:30:00,20:00:00,Newsnight
+Friday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Friday,BBCR4FM (BBC),13:00:00,13:45:00,The World at One
+Friday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Friday,BBCR4FM (BBC),20:00:00,20:50:00,Any Questions?
+Friday,BBCR4FM (BBC),22:00:00,22:45:00,The World Tonight
+Friday,BBCR5L (BBC),06:00:00,09:00:00,5 Live Breakfast
+Friday,BBCR5L (BBC),09:00:00,11:00:00,Mid-morning phone-in
+Friday,BBCR5L (BBC),16:00:00,19:00:00,5 Live Drive
+Friday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Friday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Friday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Friday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Friday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Friday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Friday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Friday,ITV1LON (ITV),06:00:00,09:00:00,Good Morning Britain
+Friday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Friday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Friday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Friday,LBC AM (LBC News),06:00:00,10:00:00,LBC News Breakfast
+Friday,LBC FM (LBC),00:00:00,01:00:00,Late Nights with Ben Kentish (from Thursday)
+Friday,LBC FM (LBC),07:00:00,10:00:00,Nick Ferrari at Breakfast
+Friday,LBC FM (LBC),10:00:00,13:00:00,James O'Brien
+Friday,LBC FM (LBC),13:00:00,16:00:00,Shelagh Fogarty
+Friday,LBC FM (LBC),16:00:00,18:00:00,Drive
+Friday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Friday,SKYNEWS (Sky News),18:00:00,23:59:00,Politics Hub
+Friday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Friday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Friday,Times Radio,06:00:00,09:00:00,Breakfast
+Friday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Saturday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Saturday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Saturday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Saturday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Saturday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Saturday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Saturday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Saturday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Saturday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Saturday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Saturday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Saturday,GBNUK (GB News),18:00:00,23:59:00,Other opinion shows (evening and weekend)
+Saturday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Saturday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Saturday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Saturday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Saturday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Saturday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Saturday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Saturday,Times Radio,06:00:00,09:00:00,Breakfast
+Saturday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar
+Sunday,BBC1LDN (BBC One London),09:00:00,10:00:00,Sunday with Laura Kuenssberg
+Sunday,BBC1LDN (BBC One London),13:00:00,14:00:00,BBC News at One
+Sunday,BBC1LDN (BBC One London),18:00:00,18:30:00,BBC News at Six
+Sunday,BBC1LDN (BBC One London),22:00:00,22:30:00,BBC News at Ten
+Sunday,BBCR4FM (BBC),06:00:00,09:00:00,Today
+Sunday,BBCR4FM (BBC),07:10:00,07:55:00,Sunday
+Sunday,BBCR4FM (BBC),17:00:00,18:00:00,PM
+Sunday,BBCWS (BBC),11:00:00,11:30:00,From Our Own Correspondent
+Sunday,BBCWS (BBC),13:00:00,16:00:00,Newshour
+Sunday,C4 (Channel 4),19:00:00,20:00:00,Channel 4 News
+Sunday,CH5 (5),17:00:00,18:00:00,Channel 5 News Update
+Sunday,GBNUK (GB News),06:00:00,09:00:00,GB News Breakfast
+Sunday,GBNUK (GB News),09:30:00,12:00:00,Britain’s Newsroom
+Sunday,GBNUK (GB News),18:00:00,23:59:00,Other opinion shows (evening and weekend)
+Sunday,GBNUK (GB News),19:00:00,20:00:00,Farage
+Sunday,ITV1LON (ITV),18:00:00,18:30:00,ITV News London
+Sunday,ITV1LON (ITV),18:31:00,19:30:00,ITV Evening News
+Sunday,ITV1LON (ITV),22:00:00,22:30:00,ITV News at Ten
+Sunday,LBC FM (LBC),10:00:00,12:00:00,Sunday with Lewis Goodall
+Sunday,SKYNEWS (Sky News),06:00:00,09:00:00,Sky News Breakfast
+Sunday,SKYNEWS (Sky News),08:30:00,10:00:00,Sunday Morning with Trevor Phillips
+Sunday,SKYNEWS (Sky News),21:00:00,22:00:00,The World with Yalda Hakim
+Sunday,SKYNEWS (Sky News),22:00:00,23:59:00,The Wrap
+Sunday,Times Radio,06:00:00,09:00:00,Breakfast
+Sunday,Times Radio,16:00:00,19:00:00,Drive with John Pienaar

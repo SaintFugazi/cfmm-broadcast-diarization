@@ -50,6 +50,7 @@ class GroupTranscript:
                 'group_id': row['group_id'],
                 'broadcast_date': row['Broadcast Date'].strftime('%Y-%m-%d'),
                 'broadcast_time': str(row['Broadcast Time']),
+                'broadcast_end_time': str(row['Broadcast End Time']),
                 'program_title': row['Program Title'],
                 'channel_name': row['Channel Name'],
                 'plain_text': row['Plain Text'],
@@ -121,6 +122,9 @@ class GroupTranscript:
         plain_text = ' '.join(str(r['Plain Text']) for r in rows if pd.notna(r['Plain Text']))
         return {
             'Broadcast Time': first['Broadcast Time'],
+            # Start time of the group's last 1-minute clip (a group holds up to
+            # GROUP_MAX_MINUTES clips, fewer at a gap or the end of a slot).
+            'Broadcast End Time': rows[-1]['Broadcast Time'],
             'Program Title': first['Program Title'],
             'Plain Text': plain_text
         }
