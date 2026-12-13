@@ -198,8 +198,8 @@ A `.xlsx` file is written to `data/output/` with one row per broadcast window. A
 | `program_title` | Most frequent program title among all groups in the window |
 | `channel_name` | Broadcast channel |
 | `broadcast_date` | Date of the broadcast |
-| `broadcast_time` | Time range of the window (`HH:MM:SS - HH:MM:SS`) |
-| `duration_min` | Duration of the window in minutes |
+| `broadcast_time` | Time range of the window, first to last 1-minute clip (`HH:MM:SS - HH:MM:SS`, e.g. `07:40:00 - 07:49:00`) |
+| `duration_min` | Minutes the window spans, counting both ends (`07:40`–`07:49` is 10) |
 | `n_segments` | Total number of attributed dialogue turns in the window |
 | `speakers` | Unique speakers in order of first appearance, comma-separated |
 | `stitched_dialogue` | Full dialogue text, grouped by transcript block with timestamps |

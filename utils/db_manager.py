@@ -1,7 +1,7 @@
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import groupby
 from typing import List, Dict, Any
 
@@ -47,9 +47,16 @@ class DatabaseManager:
                     plain_text TEXT NOT NULL,
                     program_id TEXT,
                     status TEXT DEFAULT 'PENDING',
-                    "count" TEXT
+                    "count" TEXT,
+                    broadcast_end_time TEXT
                 )
             """)
+
+            # Migration: older databases predate broadcast_end_time (start of a group's last
+            # clip). It is filled in when the grouping step re-inserts existing groups.
+            cursor.execute("PRAGMA table_info(grouped)")
+            if "broadcast_end_time" not in {row[1] for row in cursor.fetchall()}:
+                cursor.execute('ALTER TABLE grouped ADD COLUMN broadcast_end_time TEXT')
 
             # Migration: older databases predate the "count" column.
             cursor.execute("PRAGMA table_info(grouped)")
@@ -154,11 +161,17 @@ class DatabaseManager:
             for data in transcript_data:
                 try:
                     cursor.execute(
-                        "INSERT INTO grouped (group_id, broadcast_date, broadcast_time, program_title, channel_name, plain_text, program_id) VALUES (?,?,?,?,?,?,?)",
-                        (data['group_id'], data['broadcast_date'], data['broadcast_time'], data['program_title'], data['channel_name'], data['plain_text'], data['program_id'])
+                        "INSERT INTO grouped (group_id, broadcast_date, broadcast_time, program_title, channel_name, plain_text, program_id, broadcast_end_time) VALUES (?,?,?,?,?,?,?,?)",
+                        (data['group_id'], data['broadcast_date'], data['broadcast_time'], data['program_title'], data['channel_name'], data['plain_text'], data['program_id'], data.get('broadcast_end_time'))
                     )
                 except sqlite3.IntegrityError:
                     logger.warning(f"Group ID already exists: {data['group_id']}")
+                    # Backfill groups stored before broadcast_end_time existed.
+                    if data.get('broadcast_end_time'):
+                        cursor.execute(
+                            "UPDATE grouped SET broadcast_end_time = ? WHERE group_id = ? AND broadcast_end_time IS NULL",
+                            (data['broadcast_end_time'], data['group_id'])
+                        )
             conn.commit()
     
     def insert_segments(self, rows: List[Dict[str, Any]]) -> None:
@@ -433,7 +446,7 @@ class DatabaseManager:
 
             groups = conn.execute("""
                 SELECT DISTINCT g.group_id, g.broadcast_date, g.channel_name,
-                                g.broadcast_time, g.program_title
+                                g.broadcast_time, g.broadcast_end_time, g.program_title
                 FROM grouped g
                 INNER JOIN dialogues d ON g.group_id = d.group_id
                 ORDER BY g.broadcast_date, g.channel_name, g.broadcast_time
@@ -472,6 +485,7 @@ class DatabaseManager:
                         current_window.append(channel_groups[i])
                 windows.append(current_window)
 
+            estimated_ends = 0
             for window in windows:
                 all_dialogues = []
                 for g in window:
@@ -483,12 +497,23 @@ class DatabaseManager:
                 channel_name = window[0]["channel_name"]
                 broadcast_date = window[0]["broadcast_date"]
                 start_time = window[0]["broadcast_time"]
-                end_time = window[-1]["broadcast_time"]
+                start_dt = datetime.strptime(start_time, "%H:%M:%S")
+
+                # The window ends with the last clip of its last group. Groups stored before
+                # broadcast_end_time existed fall back to a full-length group (an estimate:
+                # rerun the grouping step to fill in the real end time).
+                last = window[-1]
+                if last.get("broadcast_end_time"):
+                    end_dt = datetime.strptime(last["broadcast_end_time"], "%H:%M:%S")
+                else:
+                    end_dt = (datetime.strptime(last["broadcast_time"], "%H:%M:%S")
+                              + timedelta(minutes=GROUP_MAX_MINUTES - 1))
+                    estimated_ends += 1
+                end_time = end_dt.strftime("%H:%M:%S")
                 broadcast_time = f"{start_time} - {end_time}"
 
-                start_dt = datetime.strptime(start_time, "%H:%M:%S")
-                end_dt = datetime.strptime(end_time, "%H:%M:%S")
-                duration_min = (end_dt - start_dt).total_seconds() / 60
+                # Clips are one minute long, so 07:40-07:49 covers 10 minutes.
+                duration_min = (end_dt - start_dt).total_seconds() / 60 + 1
 
                 n_segments = len(all_dialogues)
 
@@ -536,6 +561,10 @@ class DatabaseManager:
                       duration_min, n_segments, speakers, stitched_dialogue, diarized_dialogue))
 
             conn.commit()
+            if estimated_ends:
+                logger.warning(f"{estimated_ends} window end time(s) estimated: these groups predate "
+                               f"broadcast_end_time. Rerun the grouping step (main.py --test group) "
+                               f"to fill in the real end times.")
             logger.info(f"Built final table with {len(windows)} window(s).")
 
     def get_final_export(self) -> List[Dict]:
