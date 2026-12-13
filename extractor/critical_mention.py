@@ -423,6 +423,10 @@ async def _download_report(page, report_name: str, save_dir: str, filename: Opti
 async def _search_slot(page, channel: str, slot_start: str, slot_end: str, report_name: str):
     """Filter one channel to one time slot and add all results to the report."""
     media, label = search_target(channel)
+    # Force a full page load. After a search the tab shows the results list, and going to
+    # the same #/search URL is then only an in-page hash change: the filter panel stays
+    # collapsed with no channel trees in the page, so every later window timed out.
+    await page.goto("about:blank")
     await page.goto(CM_SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
     await human_delay(800, 1500)
 
@@ -467,19 +471,26 @@ async def _search_slot(page, channel: str, slot_start: str, slot_end: str, repor
         print(f"[WARNING] [{label}] No results or timeout for {slot_start}-{slot_end}, skipping.")
 
 
-async def _process_channel(page, channel: str, slots: List[Slot], report_name: str):
+async def _process_channel(page, channel: str, slots: List[Slot], report_name: str,
+                           attempts: int = 2) -> List[Slot]:
+    """Search every slot of one channel. A failed slot is retried once and then skipped,
+    so one bad window no longer abandons the channel's later windows. Returns failed slots."""
     label = search_label(channel)
-    try:
-        for slot_start, slot_end in slots:
-            await _search_slot(page, channel, slot_start, slot_end, report_name)
-    except PlaywrightTimeoutError as e:
-        print(f"[ERROR] [{label}] Timed out: {e}")
-        await _save_debug_artifacts(page, label)
-        raise
-    except Exception as e:
-        print(f"[ERROR] [{label}] Unexpected error: {e}")
-        await _save_debug_artifacts(page, label)
-        raise
+    failed = []
+    for slot_start, slot_end in slots:
+        for attempt in range(1, attempts + 1):
+            try:
+                await _search_slot(page, channel, slot_start, slot_end, report_name)
+                break
+            except Exception as e:
+                kind = "Timed out" if isinstance(e, PlaywrightTimeoutError) else "Error"
+                first_line = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+                print(f"[ERROR] [{label}] {slot_start} -> {slot_end}, attempt {attempt}/{attempts}: "
+                      f"{kind}: {first_line}")
+                await _save_debug_artifacts(page, f"{label}_{slot_start[11:].replace(':', '')}")
+                if attempt == attempts:
+                    failed.append((slot_start, slot_end))
+    return failed
 
 
 async def _new_browser(p, headless: bool):
@@ -694,16 +705,26 @@ async def run(
                 async with sem:
                     page = await context.new_page()
                     try:
-                        await _process_channel(page, channel, slots[channel], report_name)
+                        return await _process_channel(page, channel, slots[channel], report_name)
                     finally:
                         await page.close()
 
             tasks = [worker(channel) for channel in channels]
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
+            failures = []
             for channel, result in zip(channels, results):
                 if isinstance(result, Exception):
                     print(f"[ERROR] Channel '{channel}' task failed: {result}")
+                    failures += [(channel, s) for s in slots[channel]]
+                elif result:
+                    failures += [(channel, s) for s in result]
+            if failures:
+                print(f"[WARNING] {len(failures)} window(s) could not be added to the report:")
+                for channel, (s, e) in failures:
+                    print(f"           {search_label(channel):<20} {s} -> {e}")
+            else:
+                print("[INFO] Every window was searched and added to the report.")
 
             print("[INFO] All channels done. Waiting 25 seconds before download...")
             await asyncio.sleep(25)

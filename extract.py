@@ -110,6 +110,49 @@ def diarize(csv_path: str, limit, test) -> int:
     return subprocess.call(cmd, cwd=REPO_ROOT)
 
 
+class _Tee:
+    """Copy console output to a log file (logs/extract_<time>.log)."""
+
+    def __init__(self, stream, path):
+        self.stream, self.file = stream, open(path, "a", encoding="utf-8")
+
+    def write(self, text):
+        self.stream.write(text)
+        self.file.write(text)
+        self.file.flush()
+
+    def flush(self):
+        self.stream.flush()
+        self.file.flush()
+
+
+def coverage_report(csv_path: str, slots) -> int:
+    """Minutes found in the CSV for every searched window. Returns the number of empty windows."""
+    import pandas as pd
+
+    df = pd.read_csv(csv_path, usecols=["Broadcast Date", "Broadcast Time", "Channel Name"], encoding="utf-8")
+    t = df["Broadcast Time"].str.extract(r"(\d{1,2}:\d{2}\s(?:AM|PM))", expand=False)
+    df["dt"] = pd.to_datetime(df["Broadcast Date"] + " " + t, format="%m/%d/%Y %I:%M %p", errors="coerce")
+    have = {ch: set(g["dt"].dropna()) for ch, g in df.groupby("Channel Name")}
+
+    print("[INFO] Coverage (minutes in file / minutes in window):")
+    empty = 0
+    for channel, ch_slots in slots.items():
+        parts = []
+        for s, e in ch_slots:
+            s_dt, e_dt = datetime.strptime(s, DATE_FORMAT), datetime.strptime(e, DATE_FORMAT)
+            want = pd.date_range(s_dt, e_dt, freq="min")
+            got = sum(1 for m in want if m in have.get(channel, ()))
+            flag = "" if got == len(want) else (" EMPTY" if got == 0 else " PARTIAL")
+            empty += got == 0
+            parts.append(f"{s_dt:%H:%M}-{e_dt:%H:%M} {got}/{len(want)}{flag}")
+        print(f"         {search_label(channel):<20} " + " | ".join(parts))
+    if empty:
+        print(f"[WARNING] {empty} window(s) have no clips. Rerun them with --channels and "
+              f"--date_start/--date_end, or check the channel was on air.")
+    return empty
+
+
 def warn_if_schedule_stale():
     """news_sched.csv is generated from the xlsx; say so if they no longer match."""
     try:
@@ -128,7 +171,11 @@ def warn_if_schedule_stale():
 
 
 def main() -> int:
+    os.makedirs(os.path.join(REPO_ROOT, "logs"), exist_ok=True)
+    log_path = os.path.join(REPO_ROOT, "logs", f"extract_{datetime.now():%Y%m%d_%H%M%S}.log")
+    sys.stdout = _Tee(sys.stdout, log_path)
     args = parse_args()
+    print(f"[INFO] Log: {log_path}")
     warn_if_schedule_stale()
     schedule = load_schedule()
 
@@ -180,9 +227,14 @@ def main() -> int:
         return 1
     if check(csv_path, schedule):
         return 1
+    empty = coverage_report(csv_path, slots)
 
     stem = os.path.splitext(os.path.basename(csv_path))[0]
     if args.diarize:
+        if empty:
+            print("[WARNING] Not diarizing automatically because some windows are empty; "
+                  f'run python main.py --filename "{stem}" once you are happy with the file.')
+            return 1
         return diarize(csv_path, args.limit, args.test)
     print(f'[INFO] Next: python main.py --filename "{stem}"')
     return 0
