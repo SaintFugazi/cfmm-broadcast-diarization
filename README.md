@@ -21,7 +21,7 @@ The pipeline executes the following steps in order:
 | 5 | **Token Count** | Classifies each group as `OVER` or `UNDER` a token threshold; `OVER` groups are routed to an indexed variant of the segmenter and attributor |
 | 6 | **Segmentation** | Uses a Gemini LLM to split each group at speaker-change boundaries, producing ordered verbatim segments with no attribution yet |
 | 7 | **Attribution** | Uses a Gemini LLM to assign each segment a speaker name, role, speaker type, confidence score, and a cleaned dialogue text |
-| 8 | **Verification** | Re-checks attributions below the confidence threshold using a Gemini LLM; corrects speaker and role where needed |
+| 8 | **Verification** | Re-checks attributions below the confidence threshold using a Gemini LLM; corrects speaker and role where needed. It never replaces a name or clip label with a bare role ("Host / Dawn" stays, not "News Anchor"), unless the name is only addressed in that line ("And actually, Stefan, ...") |
 | 9 | **Boundary Stitching** | Merges the last dialogue of one group with the first of the next when the speaker is the same, eliminating artificial cross-group splits |
 | 10 | **Export** | Merges consecutive groups into broadcast windows, builds the `final` table, and writes it to Excel |
 
@@ -52,6 +52,7 @@ cfmm-broadcast-diarization/
 │
 ├── utils/
 │   ├── db_manager.py           # SQLite persistence layer (including final table builder)
+│   ├── speaker_labels.py       # Reads speaker labels: named, generic role or clip; merges same-person labels
 │   ├── csv_loader.py           # Critical Mention CSV ingestion and news-window filtering
 │   ├── prompt_loader.py        # Loads YAML prompt templates
 │   ├── progress.py             # Async progress bar utility
@@ -201,7 +202,7 @@ A `.xlsx` file is written to `data/output/` with one row per broadcast window. A
 | `broadcast_time` | Time range of the window, first to last 1-minute clip (`HH:MM:SS - HH:MM:SS`, e.g. `07:40:00 - 07:49:00`) |
 | `duration_min` | Minutes the window spans, counting both ends (`07:40`–`07:49` is 10) |
 | `n_segments` | Total number of attributed dialogue turns in the window |
-| `speakers` | Unique speakers in order of first appearance, comma-separated |
+| `speakers` | Unique speakers in order of first appearance, comma-separated. Labels for the same person within a window are merged into the fullest one ("Ali" into "Ali Fortescue", "Host / Dawn" into "Dawn Neesom"); the `dialogues` table keeps the original labels |
 | `stitched_dialogue` | Full dialogue text, grouped by transcript block with timestamps |
 | `diarized_dialogue` | Speaker-labelled dialogue; consecutive turns from the same speaker are merged under one heading |
 

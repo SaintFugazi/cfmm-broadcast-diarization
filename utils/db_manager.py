@@ -8,6 +8,7 @@ from typing import List, Dict, Any
 from config.constants import *
 
 from utils.logger import get_logger
+from utils.speaker_labels import merge_same_person
 
 logger = get_logger(__name__)
 
@@ -492,6 +493,13 @@ class DatabaseManager:
                     all_dialogues.extend(dialogues_by_group.get(g["group_id"], []))
                 if not all_dialogues:
                     continue
+
+                # Within a window, show one label per person: "Ali" -> "Ali Fortescue",
+                # "Host / Dawn" -> "Dawn Neesom". The dialogues table keeps the raw labels.
+                same_person = merge_same_person({d["speaker"] for d in all_dialogues if d["speaker"]})
+                if same_person:
+                    all_dialogues = [dict(d, speaker=same_person.get(d["speaker"], d["speaker"]))
+                                     for d in all_dialogues]
 
                 program_title = Counter(g["program_title"] for g in window).most_common(1)[0][0]
                 channel_name = window[0]["channel_name"]

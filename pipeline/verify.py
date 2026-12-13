@@ -18,6 +18,7 @@ from utils.rate_limit import (
 )
 
 from utils.logger import get_logger
+from utils.speaker_labels import is_generic
 from utils.prompt_loader import load_prompt
 from config.constants import BlockStatus
 from config.constants import (
@@ -73,6 +74,7 @@ class VerificationAgent:
         self.groups = 0         # broadcast minutes verified (one API call each)
         self.processed = 0      # dialogues verified (speaker confirmed or corrected)
         self.corrected = 0      # dialogues whose speaker changed
+        self.kept = 0           # generic-role proposals not applied (named/clip label kept)
         self.blocked = 0        # dialogues safety-blocked → flagged, left unverified
         self.failed = 0         # dialogues that permanently failed
 
@@ -195,6 +197,7 @@ class VerificationAgent:
                         "verification_score": verdict.get("score"),
                         "reasoning": verdict.get("reasoning") or "",
                         "has_verdict": idx in verdicts,
+                        "kept": verdict.get("kept", False),
                     })
                 self._response_log.append({
                     "group_id": group_id,
@@ -249,6 +252,27 @@ class VerificationAgent:
                     f"capping verification_score {score:.2f} -> 0.50"
                 )
                 score = 0.5
+
+            # Never swap a name or clip label for a bare role ("Host / Dawn" -> "News Anchor",
+            # "Clip - Retail Commercial" -> "Interviewee"): that loses information. The one
+            # exception is a current name that is only addressed in the line ("And actually,
+            # Stefan, ..."), which shows the current label is wrong.
+            if (
+                speaker != current_speaker
+                and is_generic(speaker)
+                and not is_generic(current_speaker)
+                and not self._is_only_vocative(str(current_speaker), dialogue)
+            ):
+                logger.debug(f"Kept speaker={current_speaker!r}: verifier proposed generic "
+                             f"label {speaker!r}")
+                verdict["kept"] = True
+                self.kept += 1
+                # The verifier's score is for its own proposal; keep the prior confidence.
+                prior = row.get("confidence_score")
+                self.db.update_dialogue_verification(
+                    dialogue_id, current_speaker, prior if prior is not None else 0.0)
+                self.processed += 1
+                continue
 
             if speaker != current_speaker:
                 # Speaker changed → also write the verifier-assigned role.
@@ -412,6 +436,8 @@ class VerificationAgent:
         """Render one dialogue's verdict block for the .txt log."""
         if not d.get("has_verdict"):
             outcome = "NO VERDICT"
+        elif d.get("kept"):
+            outcome = "NOT APPLIED: generic role; current speaker kept"
         elif d["verified_speaker"] != d["current_speaker"]:
             outcome = "CORRECTED"
         else:
@@ -456,6 +482,7 @@ class VerificationAgent:
         logger.info(f"  groups (API calls):  {self.groups}")
         logger.info(f"  verified:            {self.processed}")
         logger.info(f"  speaker corrected:   {self.corrected}")
+        logger.info(f"  kept, role proposed: {self.kept} (named/clip label not replaced)")
         logger.info(f"  safety-blocked:      {self.blocked} (left unverified)")
         logger.info(f"  failed:              {self.failed}")
         logger.info(f"Input tokens:          {self.total_input_tokens:,}")
