@@ -136,7 +136,7 @@ python extract.py --diarize --limit 50 --test relevance
 | `--dry_run` | Print the channels and search slots, then exit without logging in |
 | `--check <csv>` | Check an existing CSV's columns and channels against the pipeline; no login |
 
-The downloaded file keeps Critical Mention's name (e.g. `critical_mention_report_2026-06-30.csv`); if that name already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_report_2026-06-30`.
+The downloaded file is named after the broadcast range, not the download date: `critical_mention_2026-12-12.csv` for a whole day, `critical_mention_2026-12-12_1300-1400.csv` for part of one, `critical_mention_2026-12-10_to_2026-12-12.csv` for several days, with `_schedule` added for `--slots schedule`. `--dry_run` prints the name. If it already exists in `data/input/`, `_2`, `_3`… is appended instead of overwriting. Diarize it with `python main.py --filename critical_mention_2026-12-12`.
 
 **Channels.** The channel list comes from `config/news_sched.csv`, the same file the ingest step filters on, so adding or removing a channel there changes both. The label used in Critical Mention's channel tree is mapped in `CHANNEL_SEARCH_LABELS` in `extractor/critical_mention.py`; a new channel without a mapping falls back to its call sign (the text before ` (`).
 

@@ -141,6 +141,28 @@ def check_export(path: str) -> List[str]:
     return [c for c in REQUIRED_COLUMNS if c not in columns]
 
 
+def export_filename(start: datetime, end: datetime, slot_mode: str = "full") -> str:
+    """CSV name from the broadcast range (Critical Mention's own name uses the download date).
+
+    Whole single day     -> critical_mention_2026-12-12.csv
+    Part of one day      -> critical_mention_2026-12-12_1300-1400.csv
+    Several whole days   -> critical_mention_2026-12-10_to_2026-12-12.csv
+    Otherwise            -> critical_mention_2026-12-10_1800_to_2026-12-12_0600.csv
+    --slots schedule adds _schedule before .csv.
+    """
+    whole_days = start.strftime("%H:%M") == "00:00" and end.strftime("%H:%M") == "23:59"
+    if start.date() == end.date():
+        name = start.strftime("%Y-%m-%d")
+        if not whole_days:
+            name += f"_{start:%H%M}-{end:%H%M}"
+    elif whole_days:
+        name = f"{start:%Y-%m-%d}_to_{end:%Y-%m-%d}"
+    else:
+        name = f"{start:%Y-%m-%d_%H%M}_to_{end:%Y-%m-%d_%H%M}"
+    suffix = "_schedule" if slot_mode == "schedule" else ""
+    return f"critical_mention_{name}{suffix}.csv"
+
+
 def unique_path(directory: str, filename: str) -> str:
     """Path in directory for filename, adding _2, _3, ... rather than overwriting."""
     stem, ext = os.path.splitext(filename)
@@ -318,7 +340,7 @@ async def _login(page, username: str, password: str):
         await human_delay(800, 1500)
 
 
-async def _download_report(page, report_name: str, save_dir: str) -> str:
+async def _download_report(page, report_name: str, save_dir: str, filename: Optional[str] = None) -> str:
     await _open_files_page(page)
 
     report_card = _report_card(page, report_name)
@@ -345,7 +367,7 @@ async def _download_report(page, report_name: str, save_dir: str) -> str:
 
     download = await download_info.value
     os.makedirs(save_dir, exist_ok=True)
-    save_path = unique_path(save_dir, download.suggested_filename)
+    save_path = unique_path(save_dir, filename or download.suggested_filename)
     await download.save_as(save_path)
     print(f"[INFO] Downloaded to: {save_path}")
     return save_path
@@ -412,6 +434,7 @@ async def run(
     report_name: str,
     headless: bool = True,
     save_dir: str = INPUT_DIR,
+    filename: Optional[str] = None,
 ) -> Optional[str]:
     """Log in, build the report, download it as CSV. Returns the saved path, or None on failure."""
     username, password = load_credentials()
@@ -466,7 +489,7 @@ async def run(
             await asyncio.sleep(5)
 
             print("[INFO] Downloading report...")
-            save_path = await _download_report(login_page, report_name, save_dir)
+            save_path = await _download_report(login_page, report_name, save_dir, filename)
 
         except PlaywrightTimeoutError as e:
             print(f"[ERROR] Timed out: {e}")

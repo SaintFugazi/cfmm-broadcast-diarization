@@ -24,6 +24,7 @@ from extractor.critical_mention import (
     SLOT_MODES,
     build_slots,
     check_export,
+    export_filename,
     default_range,
     load_schedule,
     run,
@@ -110,6 +111,7 @@ def main() -> int:
     report_name = f"Auto {start_str}-{end_str}" + (" schedule" if args.slots == "schedule" else "")
 
     print(f"[INFO] Range: {start_str} -> {end_str} (UK time), slots={args.slots}, headless={args.headless}")
+    print(f"[INFO] Will save as: data/input/{export_filename(args.start, args.end, args.slots)}")
     for channel, ch_slots in slots.items():
         print(f"[INFO]   {search_label(channel):<16} {len(ch_slots)} slot(s)")
     if args.dry_run:
@@ -124,7 +126,8 @@ def main() -> int:
     t0 = time.time()
     try:
         csv_path = asyncio.run(run(args.start, args.end, slots, report_name,
-                                   headless=args.headless == "True", save_dir=INPUT_DIR))
+                                   headless=args.headless == "True", save_dir=INPUT_DIR,
+                                   filename=export_filename(args.start, args.end, args.slots)))
     except EnvironmentError as e:
         print(f"[ERROR] {e}")
         return 1
