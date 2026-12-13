@@ -47,7 +47,7 @@ BRITISH_TZ = ZoneInfo("Europe/London")
 # Channel -> (media type, label in Critical Mention's channel tree under Europe -> United Kingdom).
 # Keys are the "Channel Name" values in exported CSVs, which news_sched.csv also uses.
 # TV labels are matched as substrings (as in the original script); radio labels exactly.
-# Labels come from `extract.py --list_channels` (TV) and the Radio filter screenshot.
+# Labels come from `extract.py --list_channels`.
 CHANNEL_TARGETS = {
     "BBC1LDN (BBC One London)": ("TV", "BBC1LDN"),
     "ITV1LON (ITV)": ("TV", "ITV1LON"),
@@ -64,7 +64,7 @@ CHANNEL_TARGETS = {
     "BBCWS": ("Radio", "BBCWS (BBC) 'BBC World Service'"),
     "LBC": ("Radio", "LBC FM (LBC)"),
     "LBC News": ("Radio", "LBC AM (LBC News)"),
-    # Times Radio: label not seen yet; add it after the next --list_channels run.
+    "Times Radio": ("Radio", "Times Radio"),
 }
 
 # jstree root node of each media type's channel tree on the search page.
@@ -433,8 +433,11 @@ async def _search_slot(page, channel: str, slot_start: str, slot_end: str, repor
         locator = page.locator("#None-United_Kingdom a.jstree-anchor", has_text=label)
         await locator.wait_for(timeout=500)
     else:
-        # Radio has its own tree (ids differ), so find the nodes by label inside it.
+        # Radio has its own tree (ids differ), so find the nodes by label inside it,
+        # after waiting for the tree to load: Radio -> Europe -> United Kingdom -> station.
         root = TREE_ROOTS[media]
+        await page.wait_for_selector(f"#{root}", state="visible", timeout=20000)
+        await asyncio.sleep(2)  # let "Collapse All" finish before opening nodes
         for node in ("Europe", "United Kingdom"):
             await _expand_node(page, node, root)
         exact = re.compile(rf"^\s*{re.escape(label)}\s*$")
@@ -520,30 +523,46 @@ _DUMP_TREE_JS = r"""
   })
 """
 
-# Click the open/close toggle of the first visible, closed node whose label starts with `text`.
-_EXPAND_JS = r"""
-([root, text]) => {
+# First visible node labelled `text` (inside tree `root` if given): its id and open/closed state,
+# clicking its open/close toggle when `toggle` is true.
+_NODE_JS = r"""
+([root, text, toggle]) => {
   const scope = root ? document.getElementById(root) : document;
   if (!scope) return null;
-  const lis = [...scope.querySelectorAll('li.jstree-node.jstree-closed')]
-    .filter(li => li.offsetParent !== null);
-  for (const li of lis) {
+  for (const li of scope.querySelectorAll('li.jstree-node')) {
+    if (li.offsetParent === null) continue;
     const a = li.querySelector(':scope > a.jstree-anchor');
-    if (a && a.textContent.replace(/\s+/g, ' ').trim().startsWith(text)) {
-      li.querySelector(':scope > i.jstree-ocl').click();
-      return li.id || true;
-    }
+    if (!a || !a.textContent.replace(/\s+/g, ' ').trim().startsWith(text)) continue;
+    const state = li.classList.contains('jstree-open') ? 'open'
+                : li.classList.contains('jstree-closed') ? 'closed' : 'other';
+    if (toggle) li.querySelector(':scope > i.jstree-ocl').click();
+    return {id: li.id, state};
   }
   return null;
 }
 """
 
 
-async def _expand_node(page, text: str, root: Optional[str] = None) -> Optional[str]:
-    """Open the first visible closed node labelled `text`, inside tree `root` if given."""
-    node_id = await page.evaluate(_EXPAND_JS, [root, text])
-    await asyncio.sleep(3)  # children may load lazily
-    return node_id
+async def _expand_node(page, text: str, root: Optional[str] = None, timeout: float = 20) -> str:
+    """Open the first visible node labelled `text` (inside tree `root` if given) and wait until it is open.
+
+    The radio tree is still loading right after its section opens, and a node's children
+    can load lazily, so this waits for the node, clicks its toggle, and re-clicks only if it
+    is still closed a few seconds later. Raises RuntimeError if it never opens.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    last_click = None
+    while loop.time() < deadline:
+        node = await page.evaluate(_NODE_JS, [root, text, False])
+        if node and node["state"] == "open":
+            await asyncio.sleep(1.5)  # let the children render
+            return node["id"]
+        if node and node["state"] == "closed" and (last_click is None or loop.time() - last_click > 5):
+            await page.evaluate(_NODE_JS, [root, text, True])
+            last_click = loop.time()
+        await asyncio.sleep(0.5)
+    raise RuntimeError(f"Could not open '{text}' in the channel tree ({root or 'page'})")
 
 
 async def _dump_media_type(page, media_type: str, ts: str) -> dict:
@@ -569,7 +588,11 @@ async def _dump_media_type(page, media_type: str, ts: str) -> dict:
 
     root = TREE_ROOTS.get(media_type)
     for node in ("Europe", "United Kingdom"):
-        result["expanded"][node] = await _expand_node(page, node, root)
+        try:
+            result["expanded"][node] = await _expand_node(page, node, root)
+        except RuntimeError as e:
+            print(f"[WARNING] {e}")
+            result["expanded"][node] = None
 
     result["nodes"] = await page.evaluate(_DUMP_TREE_JS, root)
 
