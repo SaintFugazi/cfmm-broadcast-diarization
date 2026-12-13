@@ -57,14 +57,20 @@ CHANNEL_TARGETS = {
     "GBNUK (GB News)": ("TV", "GBNUK"),
     # Full label: "BBC2" alone also matches BBC2NI and BBC2WALES.
     "BBC2 (BBC Two)": ("TV", "BBC2 (BBC Two)"),
-    # Radio. Keys are provisional: the CSV "Channel Name" for radio is not confirmed yet
-    # (run a short radio extraction and `extract.py --check` it, then fix keys + schedule).
-    "BBCR4FM": ("Radio", "BBCR4FM (BBC) 'BBC RADIO 4'"),
-    "BBCR5L": ("Radio", "BBCR5L (BBC) 'BBC RADIO 5 LIVE'"),
-    "BBCWS": ("Radio", "BBCWS (BBC) 'BBC World Service'"),
-    "LBC": ("Radio", "LBC FM (LBC)"),
-    "LBC News": ("Radio", "LBC AM (LBC News)"),
+    # Radio: keys are the "Channel Name" values confirmed by a live radio export (12/12/2026).
+    "BBCR4FM (BBC)": ("Radio", "BBCR4FM (BBC) 'BBC RADIO 4'"),
+    "BBCR5L (BBC)": ("Radio", "BBCR5L (BBC) 'BBC RADIO 5 LIVE'"),
+    "BBCWS (BBC)": ("Radio", "BBCWS (BBC) 'BBC World Service'"),
+    "LBC FM (LBC)": ("Radio", "LBC FM (LBC)"),
+    "LBC AM (LBC News)": ("Radio", "LBC AM (LBC News)"),
     "Times Radio": ("Radio", "Times Radio"),
+}
+
+# Extra names accepted by --channels (e.g. the channel codes used in the monitoring schedule xlsx).
+CHANNEL_ALIASES = {
+    "lbc": "LBC FM (LBC)",
+    "lbc news": "LBC AM (LBC News)",
+    "gb news": "GBNUK (GB News)",
 }
 
 # jstree root node of each media type's channel tree on the search page.
@@ -116,7 +122,7 @@ def resolve_channels(names: List[str]) -> List[str]:
     resolved = []
     for name in names:
         n = name.strip().lower()
-        match = next((k for k, (_, label) in CHANNEL_TARGETS.items()
+        match = CHANNEL_ALIASES.get(n) or next((k for k, (_, label) in CHANNEL_TARGETS.items()
                       if n in (k.lower(), k.split(" (")[0].lower(), label.lower())), None)
         if not match:
             known = ", ".join(k.split(" (")[0] for k in CHANNEL_TARGETS)
