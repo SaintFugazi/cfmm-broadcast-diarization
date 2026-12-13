@@ -263,6 +263,11 @@ class DiarizationPipeline:
         Iterates groups in chronological order per (channel, date). For each pair of adjacent
         groups, if the last dialogue of group N and the first dialogue of group N+1 share the
         same speaker (and neither is UNKNOWN), the latter is appended to the former and deleted.
+
+        Each boundary is stitched at most once, so rerunning or resuming the pipeline does not
+        keep pulling turns across it. Attribution numbers a group's turns from 0 and a stitch
+        deletes turn 0 of group N+1, so a group whose first remaining turn is not 0 has already
+        been stitched (this also holds for databases written before this check existed).
         """
         from itertools import groupby
 
@@ -281,6 +286,8 @@ class DiarizationPipeline:
 
                 if not last_of_a or not first_of_b:
                     continue
+                if (first_of_b.get("order_index") or 0) != 0:
+                    continue  # this boundary was stitched on an earlier run
 
                 speaker_a = (last_of_a.get("speaker") or "").strip()
                 speaker_b = (first_of_b.get("speaker") or "").strip()
