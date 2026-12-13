@@ -25,6 +25,7 @@ from extractor.critical_mention import (
     build_slots,
     check_export,
     export_filename,
+    list_channels,
     default_range,
     load_schedule,
     run,
@@ -51,6 +52,9 @@ def parse_args():
                         help="Passed to main.py with --diarize (see main.py --help for steps)")
     parser.add_argument("--check", type=str, metavar="CSV",
                         help="Only check an existing CSV against the pipeline's required columns and schedule")
+    parser.add_argument("--list_channels", action="store_true",
+                        help="Log in and save the TV and Radio channel lists (UK) to logs/cm_channels/; "
+                             "read-only, creates no report")
     parser.add_argument("--dry_run", action="store_true",
                         help="Print the channels and search slots, then exit without logging in")
     args = parser.parse_args()
@@ -105,6 +109,12 @@ def main() -> int:
 
     if args.check:
         return check(args.check, schedule)
+    if args.list_channels:
+        try:
+            return 0 if asyncio.run(list_channels(headless=args.headless == "True")) else 1
+        except EnvironmentError as e:
+            print(f"[ERROR] {e}")
+            return 1
 
     slots = build_slots(schedule, args.start, args.end, args.slots)
     start_str, end_str = args.start.strftime(DATE_FORMAT), args.end.strftime(DATE_FORMAT)

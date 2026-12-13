@@ -425,6 +425,158 @@ async def _process_channel(page, channel: str, slots: List[Slot], report_name: s
         raise
 
 
+async def _new_browser(p, headless: bool):
+    browser = await p.chromium.launch(
+        headless=headless,
+        args=["--disable-blink-features=AutomationControlled", "--start-fullscreen"],
+    )
+    # Kept from the original script. The sample exports show Critical Mention reads the
+    # start/end inputs as UK broadcast time regardless of this browser timezone.
+    context = await browser.new_context(
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/125.0.0.0 Safari/537.36"
+        ),
+        viewport={"width": 1280, "height": 800},
+        locale="en-US",
+        timezone_id="America/New_York",
+    )
+    await context.add_init_script(
+        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+    )
+    return browser, context
+
+
+# ── Channel listing (read-only: no reports, no station checkboxes) ────────────
+
+CHANNELS_DIR = os.path.join(REPO_ROOT, "logs", "cm_channels")
+LIST_MEDIA_TYPES = ("TV", "Radio")
+
+# Every visible jstree node: id, depth, label, open/closed/leaf, selected.
+_DUMP_TREE_JS = r"""
+() => [...document.querySelectorAll('li.jstree-node')]
+  .filter(li => li.offsetParent !== null)
+  .map(li => {
+    const a = li.querySelector(':scope > a.jstree-anchor');
+    let depth = 0, el = li.parentElement;
+    while (el) { if (el.matches && el.matches('li.jstree-node')) depth++; el = el.parentElement; }
+    return {
+      id: li.id,
+      depth,
+      label: a ? a.textContent.replace(/\s+/g, ' ').trim() : '',
+      state: li.classList.contains('jstree-open') ? 'open'
+           : li.classList.contains('jstree-closed') ? 'closed' : 'leaf',
+      selected: !!(a && (a.classList.contains('jstree-clicked') || a.getAttribute('aria-selected') === 'true')),
+    };
+  })
+"""
+
+# Click the open/close toggle of the first visible, closed node whose label starts with `text`.
+_EXPAND_JS = r"""
+(text) => {
+  const lis = [...document.querySelectorAll('li.jstree-node.jstree-closed')]
+    .filter(li => li.offsetParent !== null);
+  for (const li of lis) {
+    const a = li.querySelector(':scope > a.jstree-anchor');
+    if (a && a.textContent.replace(/\s+/g, ' ').trim().startsWith(text)) {
+      li.querySelector(':scope > i.jstree-ocl').click();
+      return li.id || true;
+    }
+  }
+  return null;
+}
+"""
+
+
+async def _expand_node(page, text: str) -> Optional[str]:
+    node_id = await page.evaluate(_EXPAND_JS, text)
+    await asyncio.sleep(3)  # children may load lazily
+    return node_id
+
+
+async def _dump_media_type(page, media_type: str, ts: str) -> dict:
+    """Show one media type's channel tree, expand Europe -> United Kingdom, save what is there."""
+    await page.goto(CM_SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(5)
+
+    labels = await page.eval_on_selector_all(
+        ".media-type-forms__inner span.font--bold", "els => els.map(e => e.textContent.trim())"
+    )
+    match = next((l for l in labels if l.lower() == media_type.lower()), None) \
+        or next((l for l in labels if media_type.lower() in l.lower()), None)
+    result = {"media_type_labels": labels, "clicked": match, "expanded": {}, "nodes": []}
+    if not match:
+        print(f"[WARNING] No media type matching {media_type!r} in {labels}")
+        return result
+
+    await page.click(f".media-type-forms__inner span.font--bold:text-is('{match}')")
+    await asyncio.sleep(3)
+    if await page.query_selector("span.collapse-button-text:has-text('Collapse All')"):
+        await page.click("span.collapse-button-text:has-text('Collapse All')")
+        await asyncio.sleep(2)
+
+    for node in ("Europe", "United Kingdom"):
+        result["expanded"][node] = await _expand_node(page, node)
+
+    result["nodes"] = await page.evaluate(_DUMP_TREE_JS)
+
+    stem = os.path.join(CHANNELS_DIR, f"{media_type.lower()}_{ts}")
+    try:
+        await page.screenshot(path=f"{stem}.png", full_page=True)
+    except Exception as ex:
+        print(f"[DEBUG] Could not save screenshot: {ex}")
+    with open(f"{stem}.html", "w", encoding="utf-8") as f:
+        f.write(await page.content())
+    return result
+
+
+async def list_channels(headless: bool = True) -> Optional[str]:
+    """Log in and record the TV and Radio channel trees (Europe -> United Kingdom).
+
+    Read-only: expands tree nodes and switches media type, but creates no report,
+    ticks no station and runs no search. Writes logs/cm_channels/channels_<ts>.json
+    plus a screenshot and page HTML per media type. Returns the JSON path.
+    """
+    import json
+
+    username, password = load_credentials()
+    os.makedirs(CHANNELS_DIR, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = {"generated": ts, "media_types": {}}
+    json_path = os.path.join(CHANNELS_DIR, f"channels_{ts}.json")
+
+    async with async_playwright() as p:
+        browser, context = await _new_browser(p, headless)
+        page = await context.new_page()
+        try:
+            print("[INFO] Logging in...")
+            await _login(page, username, password)
+            for media_type in LIST_MEDIA_TYPES:
+                print(f"[INFO] Reading the {media_type} channel tree...")
+                try:
+                    out["media_types"][media_type] = await _dump_media_type(page, media_type, ts)
+                except Exception as e:
+                    print(f"[ERROR] {media_type}: {e}")
+                    out["media_types"][media_type] = {"error": str(e)}
+                    await _save_debug_artifacts(page, f"list_{media_type}")
+        except Exception as e:
+            print(f"[ERROR] {e}")
+            await _save_debug_artifacts(page, "list_channels")
+        finally:
+            with open(json_path, "w", encoding="utf-8") as f:
+                json.dump(out, f, indent=2, ensure_ascii=False)
+            await context.close()
+            await browser.close()
+
+    for media_type, res in out["media_types"].items():
+        nodes = res.get("nodes", [])
+        print(f"[INFO] {media_type}: {len(nodes)} visible tree nodes "
+              f"(media types on page: {res.get('media_type_labels')}, expanded: {res.get('expanded')})")
+    print(f"[INFO] Saved: {json_path}")
+    return json_path
+
+
 # ── Orchestrator ──────────────────────────────────────────────────────────────
 
 async def run(
@@ -440,25 +592,7 @@ async def run(
     username, password = load_credentials()
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=headless,
-            args=["--disable-blink-features=AutomationControlled", "--start-fullscreen"],
-        )
-        # Kept from the original script. The sample exports show Critical Mention reads the
-        # start/end inputs as UK broadcast time regardless of this browser timezone.
-        context = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/125.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 800},
-            locale="en-US",
-            timezone_id="America/New_York",
-        )
-        await context.add_init_script(
-            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-        )
+        browser, context = await _new_browser(p, headless)
 
         login_page = await context.new_page()
         save_path = None
