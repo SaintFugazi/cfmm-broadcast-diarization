@@ -93,6 +93,10 @@ def check(path: str, schedule) -> int:
     known = set(scheduled_channels(schedule))
     print(f"[OK] {path} has all required columns.")
     print(f"[INFO] Channels in file: {sorted(channels)}")
+    times = pd.read_csv(path, usecols=["Broadcast Time"], dtype=str, encoding="utf-8")["Broadcast Time"]
+    zones = sorted(times.dropna().str.extract(r"\b(GMT|BST|UTC)\b", expand=False).dropna().unique())
+    if zones:
+        print(f"[INFO] Time zone(s) in file: {', '.join(zones)} (BST = British Summer Time, 29 Mar - 25 Oct 2026)")
     unscheduled = sorted(channels - known)
     if unscheduled:
         print(f"[WARNING] Not in news_sched.csv (rows kept unfiltered at ingest): {unscheduled}")

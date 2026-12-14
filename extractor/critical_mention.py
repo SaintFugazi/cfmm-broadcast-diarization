@@ -418,6 +418,81 @@ async def _download_report(page, report_name: str, save_dir: str, filename: Opti
     return save_path
 
 
+def _exact_report_cards(page, report_name: str):
+    """Every report card whose name is exactly report_name (not merely containing it)."""
+    exact = re.compile(r"^\s*" + re.escape(report_name) + r"\s*$")
+    return page.locator(".report-list__wrapper .report-card__metadata").filter(
+        has=page.locator(".report-card__name-wrapper", has_text=exact))
+
+
+# Candidate selectors, tried in order: the delete control on a report card, then the
+# confirm button of the "are you sure?" dialog that follows (Element UI).
+_DELETE_BUTTONS = (
+    ".report-actions__button.action__delete",
+    ".report-actions__button[class*='delete']",
+    "[class*='action__delete']",
+    "[title*='Delete' i]",
+    "[aria-label*='Delete' i]",
+)
+_CONFIRM_BUTTONS = (
+    ".el-message-box__btns .el-button--primary",
+    "div.el-dialog[aria-modal='true'] button:has-text('Delete')",
+    "div.el-dialog[aria-modal='true'] button:has-text('Yes')",
+    "div.el-dialog[aria-modal='true'] button:has-text('Confirm')",
+    "div.el-dialog[aria-modal='true'] .el-button--primary",
+)
+
+
+async def _delete_report(page, report_name: str) -> bool:
+    """Delete the one report named exactly report_name. Returns True once it is gone.
+
+    Deliberately cautious: it acts only when exactly one card has that name, and on any
+    surprise it saves a screenshot and the page HTML, deletes nothing more and returns False.
+    """
+    try:
+        await _open_files_page(page)
+        cards = _exact_report_cards(page, report_name)
+        count = await cards.count()
+        if count != 1:
+            print(f"[WARNING] Not deleting '{report_name}': {count} reports have that exact name.")
+            await _save_debug_artifacts(page, "delete_report")
+            return False
+        card = cards.first
+
+        button = None
+        for selector in _DELETE_BUTTONS:
+            candidate = card.locator(selector)
+            if await candidate.count() == 1:
+                button = candidate
+                break
+        if button is None:
+            print(f"[WARNING] Could not find the delete button for '{report_name}'; report left in place.")
+            await _save_debug_artifacts(page, "delete_report")
+            return False
+        await human_delay()
+        await button.click()
+        await human_delay(500, 1000)
+
+        for selector in _CONFIRM_BUTTONS:
+            confirm = page.locator(selector)
+            if await confirm.count() >= 1 and await confirm.first.is_visible():
+                await confirm.first.click()
+                break
+        await human_delay(1000, 2000)
+
+        await _open_files_page(page)
+        if await _exact_report_cards(page, report_name).count() == 0:
+            print(f"[INFO] Deleted report '{report_name}' from Critical Mention.")
+            return True
+        print(f"[WARNING] Report '{report_name}' is still listed after deleting; left in place.")
+        await _save_debug_artifacts(page, "delete_report")
+        return False
+    except Exception as e:
+        print(f"[WARNING] Could not delete report '{report_name}': {e}")
+        await _save_debug_artifacts(page, "delete_report")
+        return False
+
+
 # ── Per-channel worker ────────────────────────────────────────────────────────
 
 async def _search_slot(page, channel: str, slot_start: str, slot_end: str, report_name: str):
@@ -680,8 +755,17 @@ async def run(
     save_dir: str = INPUT_DIR,
     filename: Optional[str] = None,
     max_parallel: int = 6,
+    delete_after: bool = False,
+    info: Optional[dict] = None,
 ) -> Optional[str]:
-    """Log in, build the report, download it as CSV. Returns the saved path, or None on failure."""
+    """Log in, build the report, download it as CSV. Returns the saved path, or None on failure.
+
+    delete_after: delete the report from Critical Mention once the CSV is saved (a failed
+    delete is reported but does not fail the run). info, if given, is filled with
+    failed_windows (channel, (start, end)) and report_deleted.
+    """
+    if info is not None:
+        info.update(failed_windows=[], report_deleted=False)
     username, password = load_credentials()
 
     async with async_playwright() as p:
@@ -719,6 +803,8 @@ async def run(
                     failures += [(channel, s) for s in slots[channel]]
                 elif result:
                     failures += [(channel, s) for s in result]
+            if info is not None:
+                info["failed_windows"] = failures
             if failures:
                 print(f"[WARNING] {len(failures)} window(s) could not be added to the report:")
                 for channel, (s, e) in failures:
@@ -735,6 +821,11 @@ async def run(
 
             print("[INFO] Downloading report...")
             save_path = await _download_report(login_page, report_name, save_dir, filename)
+
+            if delete_after:
+                deleted = await _delete_report(login_page, report_name)
+                if info is not None:
+                    info["report_deleted"] = deleted
 
         except PlaywrightTimeoutError as e:
             print(f"[ERROR] Timed out: {e}")
