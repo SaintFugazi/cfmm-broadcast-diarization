@@ -434,12 +434,14 @@ _DELETE_BUTTONS = (
     "[title*='Delete' i]",
     "[aria-label*='Delete' i]",
 )
+# The delete dialog (seen 14/12/2026): an el-dialog whose title names the report, a text box
+# (placeholder "Confirm deletion") that must hold the word "Delete", and a "Delete Report"
+# button (button.delete-send) that stays disabled until it does.
+_DELETE_DIALOG = "div.el-dialog[aria-modal='true']"
+_CONFIRM_INPUT = "input[placeholder='Confirm deletion']"
 _CONFIRM_BUTTONS = (
-    ".el-message-box__btns .el-button--primary",
-    "div.el-dialog[aria-modal='true'] button:has-text('Delete')",
-    "div.el-dialog[aria-modal='true'] button:has-text('Yes')",
-    "div.el-dialog[aria-modal='true'] button:has-text('Confirm')",
-    "div.el-dialog[aria-modal='true'] .el-button--primary",
+    "button.delete-send",
+    "button:has-text('Delete Report')",
 )
 
 
@@ -471,13 +473,37 @@ async def _delete_report(page, report_name: str) -> bool:
             return False
         await human_delay()
         await button.click()
+
+        # Only the dialog that names this report: never confirm a deletion of anything else.
+        dialog = page.locator(f"{_DELETE_DIALOG}:visible").filter(has_text=report_name)
+        await dialog.first.wait_for(state="visible", timeout=10000)
+        if await dialog.count() != 1:
+            print(f"[WARNING] Delete dialog for '{report_name}' not found as expected; report left in place.")
+            await _save_debug_artifacts(page, "delete_report")
+            await _close_delete_dialog(page)
+            return False
+        dialog = dialog.first
         await human_delay(500, 1000)
 
+        box = dialog.locator(_CONFIRM_INPUT)
+        if await box.count() == 1:
+            await box.fill("Delete")
+            await human_delay(300, 700)
+
+        confirm = None
         for selector in _CONFIRM_BUTTONS:
-            confirm = page.locator(selector)
-            if await confirm.count() >= 1 and await confirm.first.is_visible():
-                await confirm.first.click()
+            candidate = dialog.locator(selector)
+            if await candidate.count() == 1:
+                confirm = candidate
                 break
+        if confirm is None or not await confirm.is_enabled():
+            print(f"[WARNING] The 'Delete Report' button did not become clickable for '{report_name}'; "
+                  "report left in place.")
+            await _save_debug_artifacts(page, "delete_report")
+            await _close_delete_dialog(page)
+            return False
+        await confirm.click()
+        await dialog.wait_for(state="hidden", timeout=15000)
         await human_delay(1000, 2000)
 
         await _open_files_page(page)
@@ -490,7 +516,18 @@ async def _delete_report(page, report_name: str) -> bool:
     except Exception as e:
         print(f"[WARNING] Could not delete report '{report_name}': {e}")
         await _save_debug_artifacts(page, "delete_report")
+        await _close_delete_dialog(page)
         return False
+
+
+async def _close_delete_dialog(page):
+    """Press Cancel on a delete dialog left open, so nothing is half-confirmed."""
+    try:
+        cancel = page.locator(f"{_DELETE_DIALOG} button.delete-dialog-close")
+        if await cancel.count() and await cancel.first.is_visible():
+            await cancel.first.click()
+    except Exception:
+        pass
 
 
 # ── Per-channel worker ────────────────────────────────────────────────────────

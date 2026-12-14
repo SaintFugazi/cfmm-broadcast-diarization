@@ -20,7 +20,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 import pandas as pd
 
@@ -114,6 +114,30 @@ def read_export(path: str) -> pd.DataFrame:
     return pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
 
 
+def call_sign(channel: str) -> str:
+    """'CH5 (FIVE)' -> 'CH5'. The part before the brackets is the station's code."""
+    return channel.split(" (")[0].strip()
+
+
+def channel_renames(found: Iterable[str], known: Iterable[str]) -> Dict[str, str]:
+    """{name in the export: schedule name} for channels Critical Mention labels differently.
+
+    Critical Mention's display names change over time (Channel 5 was 'CH5 (FIVE)' in
+    January 2026 and 'CH5 (5)' by December), but the code before the brackets stays.
+    A name is mapped only when exactly one scheduled channel has its code.
+    """
+    known = set(known)
+    by_sign: Dict[str, List[str]] = {}
+    for name in known:
+        by_sign.setdefault(call_sign(name), []).append(name)
+    renames = {}
+    for name in set(found) - known:
+        match = by_sign.get(call_sign(name), [])
+        if len(match) == 1:
+            renames[name] = match[0]
+    return renames
+
+
 def check_day(path: str, day: date, slots: Dict[str, list]) -> DayCheck:
     """Check one day's CSV against that day's search slots."""
     try:
@@ -137,12 +161,14 @@ def check_day(path: str, day: date, slots: Dict[str, list]) -> DayCheck:
     result.zones = sorted(z for z in times[1].dropna().unique() if z)
     stamps = pd.to_datetime(df["Broadcast Date"] + " " + times[0], format=DATE_FORMAT, errors="coerce")
 
-    unexpected = sorted(set(df["Channel Name"]) - set(slots))
+    renames = channel_renames(df["Channel Name"], slots)
+    channels = df["Channel Name"].replace(renames)
+    unexpected = sorted(set(channels) - set(slots))
     if unexpected:
         result.problems.append(f"unexpected channel(s): {unexpected}")
 
     have = {}
-    for channel, stamp in zip(df["Channel Name"], stamps):
+    for channel, stamp in zip(channels, stamps):
         if pd.notna(stamp):
             have.setdefault(channel, set()).add(stamp)
     for channel, ch_slots in slots.items():
@@ -206,7 +232,7 @@ class BatchRunner:
         return final
 
     # one day --------------------------------------------------------------
-    def run_day(self, day: date) -> str:
+    def run_day(self, day: date, reuse_kept: bool = True) -> str:
         slots = self.schedule_slots(day)
         if not slots:
             self.manifest.update(day, status="no_schedule")
@@ -215,6 +241,22 @@ class BatchRunner:
         entry = self.manifest.get(day)
         previous_coverage = entry.get("coverage")
         attempts = entry.get("attempts", 0)
+
+        # A file kept from an earlier, stopped run may pass now (e.g. after a checker fix):
+        # if so, use it instead of downloading the day again.
+        kept = os.path.join(self.out_dir, entry["file"]) if entry.get("file") else None
+        if reuse_kept and kept and os.path.exists(kept):
+            check = check_day(kept, day, slots)
+            if check.complete:
+                self.manifest.update(day, status="done", rows=check.rows, coverage=round(check.coverage, 4),
+                                     expected_minutes=check.expected_minutes, found_minutes=check.found_minutes,
+                                     empty_windows=check.empty_windows, duplicates=check.duplicates,
+                                     zones=check.zones, problems=check.problems)
+                self.log(f"[DAY] {day} done: file from an earlier run passes the check "
+                         f"({check.rows} rows, coverage {check.coverage:.1%}); not downloaded again")
+                self.consecutive_failures = 0
+                return "done"
+
         self.manifest.update(day, status="pending")
 
         for i in range(self.max_attempts):
@@ -287,7 +329,7 @@ class BatchRunner:
         self.log(f"[RUN] {len(days)} day(s) in range, {len(days) - len(todo)} already finished, {len(todo)} to do")
         try:
             for day in todo:
-                results[day.isoformat()] = self.run_day(day)
+                results[day.isoformat()] = self.run_day(day, reuse_kept=not redo)
             retry = [d for d in todo if self.manifest.status(d) == "failed"]
             if retry:
                 self.log(f"[RUN] Second pass over {len(retry)} failed day(s)")
@@ -325,11 +367,15 @@ class BatchRunner:
 # ── Monthly files ─────────────────────────────────────────────────────────────
 
 def assemble_month(out_dir: str, month: str, dest_dir: str, allow_incomplete: bool = False,
-                   last_day: Optional[date] = None, log: Callable[[str], None] = print) -> Optional[str]:
+                   last_day: Optional[date] = None, log: Callable[[str], None] = print,
+                   channel_names: Optional[Iterable[str]] = None) -> Optional[str]:
     """Merge a month's day files into dest_dir/critical_mention_<month>.csv.
 
     Refuses (returns None) while any day of the month is not finished, unless
     allow_incomplete. last_day caps the month (e.g. the current month, up to yesterday).
+    channel_names (the schedule's channels): a channel Critical Mention labels differently
+    (e.g. 'CH5 (FIVE)') is written under its schedule name ('CH5 (5)'), so the same
+    channel has one name across the year.
     """
     manifest = Manifest(os.path.join(out_dir, "manifest.json"))
     first = datetime.strptime(month, "%Y-%m").date()
@@ -354,6 +400,12 @@ def assemble_month(out_dir: str, month: str, dest_dir: str, allow_incomplete: bo
         log(f"[ASSEMBLE] {month}: no day files to merge.")
         return None
     merged = pd.concat(frames, ignore_index=True)
+    if channel_names and "Channel Name" in merged.columns:
+        renames = channel_renames(merged["Channel Name"], channel_names)
+        if renames:
+            merged["Channel Name"] = merged["Channel Name"].replace(renames)
+            log(f"[ASSEMBLE] {month}: renamed channel(s) to their schedule names: "
+                + ", ".join(f"{a} -> {b}" for a, b in sorted(renames.items())))
     before = len(merged)
     merged = merged.drop_duplicates()
 

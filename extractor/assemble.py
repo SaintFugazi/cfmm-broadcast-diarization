@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta
 
 from extractor.batch import Manifest, assemble_month
-from extractor.critical_mention import BRITISH_TZ, INPUT_DIR
+from extractor.critical_mention import BRITISH_TZ, INPUT_DIR, load_schedule, scheduled_channels
 
 
 def main() -> int:
@@ -41,7 +41,9 @@ def main() -> int:
             print(f"[ASSEMBLE] No days recorded in {folder}\\manifest.json")
             return 1
 
-    built = [assemble_month(folder, m, INPUT_DIR, a.allow_incomplete, last_day=yesterday) for m in months]
+    names = scheduled_channels(load_schedule())
+    built = [assemble_month(folder, m, INPUT_DIR, a.allow_incomplete, last_day=yesterday, channel_names=names)
+             for m in months]
     return 0 if all(built) else 1
 
 

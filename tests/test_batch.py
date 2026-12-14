@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 
-from extractor.batch import (BatchRunner, Manifest, StopRun, assemble_month, check_day, day_bounds,
-                             days_in_range)
+from extractor.batch import (BatchRunner, Manifest, StopRun, assemble_month, channel_renames, check_day,
+                             day_bounds, days_in_range)
 from extractor.critical_mention import DATE_FORMAT, build_slots, load_schedule
 
 HEADER = ["Broadcast Date", "Broadcast Time", "Local Broadcast Time", "Program Title",
@@ -131,6 +131,28 @@ class TestCheckDay(Base):
         self.assertTrue(c.ok)
         self.assertFalse(c.complete)
         self.assertEqual(c.empty_windows, [f"{CH_B} 07:00-07:04"])
+
+    def test_channel_renamed_by_critical_mention_still_counts(self):
+        # Jan 2026 exports call Channel 5 "CH5 (FIVE)"; the schedule says "CH5 (5)".
+        d = self.day.strftime("%m/%d/%Y")
+        sched = {"CH5 (5)": [(f"{d} 05:00 PM", f"{d} 05:04 PM")]}
+        written = {"CH5 (FIVE)": sched["CH5 (5)"]}
+        p = write_day(os.path.join(self.tmp, "d.csv"), self.day, written)
+        c = check_day(p, self.day, sched)
+        self.assertTrue(c.complete)
+        self.assertEqual((c.found_minutes, c.empty_windows, c.problems), (5, [], []))
+
+    def test_truly_unknown_channel_still_flagged(self):
+        sched = slots_for(self.day)
+        extra = [[self.day.strftime("%m/%d/%Y"), "1:00 PM GMT", "1:00 PM GMT", "P", "XYZ (Other)", "w"]]
+        p = write_day(os.path.join(self.tmp, "d.csv"), self.day, sched, extra_rows=extra)
+        c = check_day(p, self.day, sched)
+        self.assertEqual(c.problems, ["unexpected channel(s): ['XYZ (Other)']"])
+
+    def test_rename_only_when_one_channel_has_that_code(self):
+        known = ["LBC AM (LBC News)", "LBC FM (LBC)", "CH5 (5)", "Times Radio", "X (a)", "X (b)"]
+        found = ["CH5 (FIVE)", "LBC FM (LBC)", "LBC (Global)", "X (c)", "Times Radio"]
+        self.assertEqual(channel_renames(found, known), {"CH5 (FIVE)": "CH5 (5)"})
 
     def test_one_missing_minute_in_short_day_is_incomplete(self):
         # 14/15 = 93% < 95%: not complete; a single missing minute in a long window would pass
@@ -269,6 +291,25 @@ class TestRunner(Base):
         self.runner(flaky).run([d])
         self.assertEqual(Manifest(os.path.join(self.out, "manifest.json")).status(d), "done")
 
+    def test_stopped_day_with_passing_file_not_downloaded_again(self):
+        d = self.days[0]
+        # A kept file from an earlier run, recorded as pending (as after Ctrl+C mid-retry).
+        os.makedirs(os.path.join(self.out, "days"), exist_ok=True)
+        write_day(os.path.join(self.out, "days", "critical_mention_%s.csv" % d), d, slots_for(d))
+        m = Manifest(os.path.join(self.out, "manifest.json"))
+        m.update(d, status="pending", coverage=0.5, file=os.path.join("days", "critical_mention_%s.csv" % d))
+        fake = FakeExtractor()
+        self.runner(fake).run([d])
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(Manifest(os.path.join(self.out, "manifest.json")).status(d), "done")
+
+    def test_redo_downloads_even_when_file_passes(self):
+        d = self.days[0]
+        self.runner(FakeExtractor()).run([d])
+        fake = FakeExtractor()
+        self.runner(fake).run([d], redo=True)
+        self.assertEqual(fake.calls, [d])
+
     def test_manifest_written_atomically(self):
         self.runner(FakeExtractor()).run(self.days)
         with open(os.path.join(self.out, "manifest.json"), encoding="utf-8") as f:
@@ -322,6 +363,22 @@ class TestAssemble(Base):
         import pandas as pd
         self.assertEqual(len(pd.read_csv(path, dtype=str)), 15)
         self.assertTrue(any("1 duplicate" in line for line in self.logs))
+
+    def test_month_uses_one_name_per_channel(self):
+        day = date(2026, 2, 1)
+        d = day.strftime("%m/%d/%Y")
+        sched = {"CH5 (5)": [(f"{d} 05:00 PM", f"{d} 05:04 PM")]}
+        runner = BatchRunner(self.out, lambda _d: sched,
+                             lambda dy, sl, rn, sd, fn: (write_day(os.path.join(sd, fn), dy,
+                                                                   {"CH5 (FIVE)": sl["CH5 (5)"]}), {}),
+                             sleep=lambda s: None, log=self.logs.append)
+        runner.run([day])
+        self.assertEqual(Manifest(os.path.join(self.out, "manifest.json")).status(day), "done")
+        path = assemble_month(self.out, "2026-02", self.dest, last_day=day, log=self.logs.append,
+                              channel_names=["CH5 (5)", "C4 (Channel 4)"])
+        import pandas as pd
+        self.assertEqual(list(pd.read_csv(path, dtype=str)["Channel Name"].unique()), ["CH5 (5)"])
+        self.assertTrue(any("CH5 (FIVE) -> CH5 (5)" in line for line in self.logs))
 
     def test_output_works_with_pipeline_column_check(self):
         from extractor.critical_mention import check_export

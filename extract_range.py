@@ -23,7 +23,8 @@ from extract import _Tee, warn_if_schedule_stale
 from extractor.batch import (BatchRunner, FINISHED, Manifest, StopRun, assemble_month, day_bounds,
                              days_in_range)
 from extractor.critical_mention import (BRITISH_TZ, INPUT_DIR, REPO_ROOT, build_slots, load_credentials,
-                                        load_schedule, resolve_channels, run, search_label)
+                                        load_schedule, resolve_channels, run, scheduled_channels,
+                                        search_label)
 
 load_dotenv()
 
@@ -166,7 +167,8 @@ def main() -> int:
 
     if not args.no_assemble and code in (0, 3):
         for month in sorted({f"{d:%Y-%m}" for d in days}):
-            assemble_month(args.out, month, INPUT_DIR, last_day=args.last)
+            assemble_month(args.out, month, INPUT_DIR, last_day=args.last,
+                           channel_names=scheduled_channels(schedule))
     return code
 
 
