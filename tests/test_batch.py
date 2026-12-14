@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 
-from extractor.batch import (BatchRunner, Manifest, StopRun, assemble_month, channel_renames, check_day,
+from extractor.batch import (BatchRunner, CtrlC, Manifest, StopRun, assemble_month, channel_renames, check_day,
                              day_bounds, days_in_range)
 from extractor.critical_mention import DATE_FORMAT, build_slots, load_schedule
 
@@ -315,6 +315,92 @@ class TestRunner(Base):
         with open(os.path.join(self.out, "manifest.json"), encoding="utf-8") as f:
             json.load(f)
         self.assertFalse(os.path.exists(os.path.join(self.out, "manifest.json.tmp")))
+
+
+class TestLeftoverReports(Base):
+    days = days_in_range(date(2026, 1, 1), date(2026, 1, 2))
+
+    def manifest(self):
+        return Manifest(os.path.join(self.out, "manifest.json"))
+
+    def test_deleted_reports_are_not_listed(self):
+        r = self.runner(FakeExtractor())
+        r.run(self.days)
+        self.assertEqual(self.manifest().leftovers(), [])
+        self.assertFalse(any("delete_reports" in line for line in r.summary(self.days)))
+
+    def test_failed_attempt_report_listed_with_cleanup_command(self):
+        fake = FakeExtractor({self.days[0]: ["fail", "ok"]})
+        r = self.runner(fake)
+        r.run(self.days)
+        self.assertEqual(self.manifest().leftovers(), [fake.reports[0]])
+        lines = r.summary(self.days)
+        self.assertTrue(any("delete_reports --leftovers" in line for line in lines))
+
+    def test_ctrl_c_mid_day_report_listed(self):
+        fake = FakeExtractor({self.days[0]: ["interrupt"]})
+        with self.assertRaises(KeyboardInterrupt):
+            self.runner(fake).run(self.days)
+        self.assertEqual(self.manifest().leftovers(), [fake.reports[0]])
+
+    def test_remove_leftover(self):
+        m = self.manifest()
+        m.add_leftover("Auto a")
+        m.add_leftover("Auto b")
+        m.remove_leftover("Auto a")
+        m.remove_leftover("Auto never")
+        self.assertEqual(self.manifest().leftovers(), ["Auto b"])
+
+    def test_multi_line_error_kept_to_first_line(self):
+        def boom(*a):
+            raise RuntimeError("Target closed\nBrowser logs:\n<launching> chrome.exe ...")
+        self.runner(boom, max_attempts=1).run(self.days[:1])
+        self.assertEqual(self.manifest().get(self.days[0])["last_error"], "RuntimeError: Target closed")
+
+
+class TestCtrlC(unittest.TestCase):
+    def test_browser_error_after_ctrl_c_becomes_stop(self):
+        c = CtrlC()
+
+        def attempt():
+            c.pressed = True          # Ctrl+C pressed ...
+            raise RuntimeError("BrowserContext.close: Target page, context or browser has been closed")
+        with self.assertRaises(KeyboardInterrupt):
+            c.call(attempt)
+
+    def test_error_without_ctrl_c_unchanged(self):
+        def attempt():
+            raise RuntimeError("site down")
+        with self.assertRaises(RuntimeError):
+            CtrlC().call(attempt)
+
+    def test_ctrl_c_swallowed_inside_still_stops(self):
+        c = CtrlC()
+
+        def attempt():
+            c.pressed = True
+            return None               # the extractor caught it and returned normally
+        with self.assertRaises(KeyboardInterrupt):
+            c.call(attempt)
+
+    def test_real_signal_during_asyncio_run(self):
+        import asyncio
+        import signal
+        old = signal.getsignal(signal.SIGINT)
+        c = CtrlC()
+        c.install()
+        try:
+            async def extraction():
+                try:
+                    signal.raise_signal(signal.SIGINT)
+                    await asyncio.sleep(5)
+                finally:
+                    raise RuntimeError("Browser.close: Connection closed while reading from the driver")
+            with self.assertRaises(KeyboardInterrupt):
+                c.call(asyncio.run, extraction())
+            self.assertTrue(c.pressed)
+        finally:
+            signal.signal(signal.SIGINT, old)
 
 
 class TestAssemble(Base):

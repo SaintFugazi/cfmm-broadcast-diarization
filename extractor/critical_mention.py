@@ -529,6 +529,17 @@ async def _delete_report(page, report_name: str) -> bool:
         return False
 
 
+async def _delete_failed_report(page, report_name: str, wanted: bool, info: Optional[dict]):
+    """After a failed attempt, delete its half-built report too, so failures don't pile up
+    in the account. Skipped when the browser is gone (e.g. Ctrl+C); the runner lists those."""
+    if not wanted or page.is_closed():
+        return
+    print(f"[INFO] Attempt failed; deleting its report '{report_name}'.")
+    deleted = await _delete_report(page, report_name)
+    if info is not None:
+        info["report_deleted"] = deleted
+
+
 async def _close_delete_dialog(page):
     """Press Cancel on a delete dialog left open, so nothing is half-confirmed."""
     try:
@@ -819,12 +830,14 @@ async def run(
 
         login_page = await context.new_page()
         save_path = None
+        created = False
         try:
             print("[INFO] Logging in...")
             await _login(login_page, username, password)
 
             print(f"[INFO] Creating report: {report_name}")
             await _create_report(login_page, report_name)
+            created = True
 
             channels = list(slots)
             print(f"[INFO] Processing channels: {[search_label(c) for c in channels]}")
@@ -876,9 +889,11 @@ async def run(
         except PlaywrightTimeoutError as e:
             print(f"[ERROR] Timed out: {e}")
             await _save_debug_artifacts(login_page)
+            await _delete_failed_report(login_page, report_name, created and delete_after, info)
         except Exception as e:
             print(f"[ERROR] Unexpected error: {e}")
             await _save_debug_artifacts(login_page)
+            await _delete_failed_report(login_page, report_name, created and delete_after, info)
         finally:
             await context.close()
             await browser.close()

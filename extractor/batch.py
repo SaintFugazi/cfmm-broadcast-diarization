@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -78,6 +79,20 @@ class Manifest:
         entry.update(fields, updated=datetime.now().isoformat(timespec="seconds"))
         self.data["days"][day.isoformat()] = entry
         self.save()
+
+    # Reports created in Critical Mention but not (yet) confirmed deleted.
+    def leftovers(self) -> List[str]:
+        return list(self.data.get("leftover_reports", []))
+
+    def add_leftover(self, name: str):
+        self.data.setdefault("leftover_reports", []).append(name)
+        self.save()
+
+    def remove_leftover(self, name: str):
+        names = self.data.get("leftover_reports", [])
+        if name in names:
+            names.remove(name)
+            self.save()
 
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -184,6 +199,37 @@ def check_day(path: str, day: date, slots: Dict[str, list]) -> DayCheck:
 
 # ── Running the days ──────────────────────────────────────────────────────────
 
+class CtrlC:
+    """Makes one Ctrl+C stop the run cleanly.
+
+    On Windows, Ctrl+C also closes the browser, and the browser's "target closed" error can
+    arrive before Python's KeyboardInterrupt. That looked like a site failure: the attempt
+    was retried after a 60 s wait and a second Ctrl+C was needed. This remembers the press
+    and turns whatever error follows into a KeyboardInterrupt.
+    """
+
+    def __init__(self):
+        self.pressed = False
+
+    def install(self):
+        signal.signal(signal.SIGINT, self._handler)
+
+    def _handler(self, signum, frame):
+        self.pressed = True
+        raise KeyboardInterrupt
+
+    def call(self, fn, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException:
+            if self.pressed:
+                raise KeyboardInterrupt from None
+            raise
+        if self.pressed:
+            raise KeyboardInterrupt
+        return result
+
+
 class StopRun(Exception):
     """Raised to stop the whole run (e.g. too many failed days in a row)."""
 
@@ -217,9 +263,13 @@ class BatchRunner:
             shutil.rmtree(self.staging_dir)
         os.makedirs(self.staging_dir)
         report_name = f"Auto {day:%Y-%m-%d} {datetime.now():%H%M%S}-{attempt_no}"
+        # Recorded first, so a report survives in the list even if the run is killed mid-day.
+        self.manifest.add_leftover(report_name)
         path, info = self.extract_fn(day, slots, report_name, self.staging_dir, day_filename(day))
         info = info or {}
         info["report_name"] = report_name
+        if info.get("report_deleted"):
+            self.manifest.remove_leftover(report_name)
         if not path or not os.path.exists(path):
             return None, None, info
         return path, check_day(path, day, slots), info
@@ -266,7 +316,8 @@ class BatchRunner:
             try:
                 path, check, info = self._attempt(day, slots, attempts)
             except Exception as e:   # counted and retried; the circuit breaker catches persistent ones
-                path, check, info = None, None, {"error": f"{type(e).__name__}: {e}"}
+                first_line = (str(e).strip().splitlines() or [""])[0]   # drop multi-line browser logs
+                path, check, info = None, None, {"error": f"{type(e).__name__}: {first_line}"}
             minutes = round((time.time() - started) / 60, 1)
 
             if check is not None and check.ok:
@@ -360,7 +411,13 @@ class BatchRunner:
             for d, e in problem_days:
                 detail = e.get("last_error") or (f"coverage {e.get('coverage', 0):.1%}, empty: {e.get('empty_windows')}"
                                                  if e.get("coverage") is not None else "")
+                detail = (str(detail).splitlines() or [""])[0]
                 lines.append(f"  {d}  {e['status']:<7} {detail}")
+        leftovers = self.manifest.leftovers()
+        if leftovers:
+            lines.append(f"Reports possibly left in Critical Mention ({len(leftovers)}, e.g. from a stopped "
+                         "attempt). To delete them:")
+            lines.append(f'  python -m extractor.delete_reports --leftovers --dir "{self.out_dir}"')
         return lines
 
 

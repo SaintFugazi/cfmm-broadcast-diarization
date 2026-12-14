@@ -250,7 +250,15 @@ What happens to each day:
 2. It checks the file: the right columns, every row from the right date, and how many of the scheduled minutes are actually there. **Done** means at least 95% with no programme completely missing.
 3. If a check fails, it waits and tries again: after 1 minute, then 5, then 15.
 4. If the same minutes are missing twice in a row, it accepts the day as **gaps**. For example, a programme that wasn't on air on Christmas Day can't be downloaded no matter how often you try.
-5. It deletes that day's report from your Critical Mention account, so the account doesn't fill up with 365 reports.
+5. It deletes that day's report from your Critical Mention account, so the account doesn't fill up with 365 reports. If an attempt fails, it deletes that attempt's report as well.
+
+If you stop the run with **Ctrl + C** in the middle of a day, that day's report can't be deleted, because the browser has already closed. The summary at the end lists any such reports and gives you one command that deletes them:
+
+```powershell
+python -m extractor.delete_reports --leftovers
+```
+
+It only ever deletes reports the extractor created itself (names starting with `Auto `), and only when exactly one report has that name.
 
 If **three days in a row** fail completely, it stops by itself. That usually means something that affects every day, such as an expired password, the website changing, or Critical Mention blocking the downloads. There's no point trying 300 more days until that's fixed. Fix it, then run the same command again.
 

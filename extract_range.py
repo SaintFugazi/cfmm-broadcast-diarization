@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from dotenv import load_dotenv
 
 from extract import _Tee, warn_if_schedule_stale
-from extractor.batch import (BatchRunner, FINISHED, Manifest, StopRun, assemble_month, day_bounds,
+from extractor.batch import (BatchRunner, CtrlC, FINISHED, Manifest, StopRun, assemble_month, day_bounds,
                              days_in_range)
 from extractor.critical_mention import (BRITISH_TZ, INPUT_DIR, REPO_ROOT, build_slots, load_credentials,
                                         load_schedule, resolve_channels, run, scheduled_channels,
@@ -133,12 +133,14 @@ def main() -> int:
 
     headless = args.headless == "True"
 
+    ctrl_c = CtrlC()
+
     def extract_fn(day, slots, report_name, save_dir, filename):
         start, end = day_bounds(day)
         info = {}
-        path = asyncio.run(run(start, end, slots, report_name, headless=headless, save_dir=save_dir,
-                               filename=filename, max_parallel=args.max_parallel,
-                               delete_after=not args.keep_reports, info=info))
+        path = ctrl_c.call(asyncio.run, run(start, end, slots, report_name, headless=headless, save_dir=save_dir,
+                                            filename=filename, max_parallel=args.max_parallel,
+                                            delete_after=not args.keep_reports, info=info))
         return path, info
 
     runner = BatchRunner(args.out, slots_for, extract_fn, max_attempts=args.max_attempts,
@@ -147,6 +149,7 @@ def main() -> int:
           f"reports {'kept' if args.keep_reports else 'deleted after download'}")
     t0 = time.time()
     code = 0
+    ctrl_c.install()
     with KeepAwake():
         try:
             runner.run(days, redo=args.redo)
