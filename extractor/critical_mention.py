@@ -21,12 +21,21 @@ import asyncio
 import os
 import random
 import re
+import sys
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+
+# Windows consoles use cp1252, and browser error messages can hold characters it cannot
+# show (e.g. "\u21b5"). Show those as "?" instead of crashing on print().
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INPUT_DIR = os.path.join(REPO_ROOT, "data", "input")
