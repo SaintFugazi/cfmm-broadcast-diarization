@@ -1,6 +1,6 @@
 # Step-by-step guide: from TV and radio broadcasts to a "who said what" spreadsheet
 
-This guide is for anyone, including people who have never used a terminal or Python before. Follow it top to bottom the first time. After that, you only need **Part 3** (getting the transcripts) and **Part 4** (labelling the speakers) each time.
+This guide is for anyone, including people who have never used a terminal or Python before. Follow it top to bottom the first time. After that, you only need **Part 3** (getting the transcripts; **Part 3b** for a whole year) and **Part 4** (labelling the speakers) each time.
 
 ---
 
@@ -222,6 +222,77 @@ The window prints each channel's progress. A full day for all 13 channels takes 
 - If a file with that name already exists, it adds `_2`, `_3` and so on instead of overwriting it.
 - **The coverage report** lists each programme slot with the minutes found compared with the minutes expected. `EMPTY` or `PARTIAL` means Critical Mention had less than expected for that slot. This is usually a gap on their side, such as a missing minute, not something you did wrong.
 - A record of every run is saved in the `logs` folder.
+
+---
+
+## Part 3b: Getting a whole year (or any long stretch)
+
+Downloading a year in one go would be like copying a 300-page document by hand without ever saving: one problem near the end and everything is lost. `extract_range.py` works like saving after every page instead. It downloads **one day at a time**, checks each day, and writes down which days are finished. If anything goes wrong (internet drop, computer restart, Critical Mention hiccup), you run the same command again and it carries on from the first unfinished day.
+
+### Step 1: Look before you leap (no login, nothing downloaded)
+
+```powershell
+python extract_range.py --from 2026-01-01 --to 2026-12-31 --dry_run
+```
+
+It prints a table of how many days, search windows and minutes each month has. Days that aren't over yet are skipped automatically: on 14 December it stops at 13 December.
+
+### Step 2: Run it
+
+```powershell
+python extract_range.py --from 2026-01-01 --to 2026-12-31
+```
+
+Leave the computer plugged in. It keeps itself awake while it runs. All of 2026 takes about **33 hours**, so it's fine to run it over several evenings: stop it with **Ctrl + C** whenever you like, and start it again with the same command.
+
+What happens to each day:
+1. It downloads the day into `data\input\2026\days\critical_mention_2026-01-01.csv` (and so on).
+2. It checks the file: the right columns, every row from the right date, and how many of the scheduled minutes are actually there. **Done** means at least 95% with no programme completely missing.
+3. If a check fails, it waits and tries again: after 1 minute, then 5, then 15.
+4. If the same minutes are missing twice in a row, it accepts the day as **gaps**. For example, a programme that wasn't on air on Christmas Day can't be downloaded no matter how often you try.
+5. It deletes that day's report from your Critical Mention account, so the account doesn't fill up with 365 reports. If an attempt fails, it deletes that attempt's report as well.
+
+If you stop the run with **Ctrl + C** in the middle of a day, that day's report can't be deleted, because the browser has already closed. The summary at the end lists any such reports and gives you one command that deletes them:
+
+```powershell
+python -m extractor.delete_reports --leftovers
+```
+
+It only ever deletes reports the extractor created itself (names starting with `Auto `), and only when exactly one report has that name.
+
+If **three days in a row** fail completely, it stops by itself. That usually means something that affects every day, such as an expired password, the website changing, or Critical Mention blocking the downloads. There's no point trying 300 more days until that's fixed. Fix it, then run the same command again.
+
+### Step 3: The monthly files
+
+When every day of a month is finished, the month is joined into one file automatically: `data\input\critical_mention_2026-01.csv`, `..._2026-02.csv`, and so on. Diarize a month the usual way:
+
+```powershell
+python main.py --filename critical_mention_2026-01
+```
+
+At the end of every run you'll see a table like this, plus a list of any days that need attention:
+
+```
+Month     done gaps failed pending no_sched     rows
+2026-01     30    1      0       0        0   116904
+```
+
+To rebuild the monthly files by hand: `python -m extractor.assemble --all`. To build a month even though some days are missing (they're listed on screen): `python -m extractor.assemble --month 2026-12 --allow_incomplete`.
+
+### Before the big run: quick checks
+
+The first time, do these small runs in order, and only start the full year once they all look right:
+
+| # | Command | What to look for |
+|---|---|---|
+| 1 | `python -m unittest discover -s tests -v` | Ends with `OK`. No login, no cost. |
+| 2 | `python extract_range.py --from 2026-01-01 --to 2026-12-31 --dry_run` | A table for every month. |
+| 3 | `python extract.py --date_start "01/01/2026 06:00 AM" --date_end "01/01/2026 07:00 AM"` | A file is downloaded. Proves Critical Mention still has January. |
+| 4 | `python extract.py --date_start "07/15/2026 06:00 AM" --date_end "07/15/2026 07:00 AM"` and the same for `"03/29/2026 …"` | Coverage close to full, and times marked **BST**. Proves the summer clock change lines up. |
+| 5 | `python extract_range.py --from 2026-01-01 --to 2026-01-03 --headless False`, press **Ctrl + C** during the second day, then run it again | Day 1 is skipped, days 2 and 3 complete. Watch that each report is deleted afterwards. |
+| 6 | `python -m extractor.assemble --month 2026-01` | Refuses, because January isn't finished yet. That's correct. |
+| 7 | `python extract_range.py --from 2026-01-04 --to 2026-01-10` | A full week runs unattended. Shows the real time per day, and whether Critical Mention objects to many downloads. |
+| 8 | `python extract.py --check data\input\2026\days\critical_mention_2026-01-04.csv` | `has all required columns`. |
 
 ---
 

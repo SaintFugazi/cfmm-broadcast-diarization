@@ -43,10 +43,13 @@ cfmm-broadcast-diarization/
 ├── .env.example                # Sample settings file; copy to .env and fill in (never commit .env)
 ├── main.py                     # Entry point — parses CLI args and runs the pipeline
 ├── extract.py                  # Downloads a Critical Mention CSV into data/input/ (optional --diarize)
+├── extract_range.py            # Long ranges (e.g. a year) one day at a time: resumable, checked, monthly files
 │
 ├── extractor/
 │   ├── critical_mention.py     # Playwright automation of the Critical Mention web app
-│   └── build_schedule.py       # Builds config/news_sched.csv from the monitoring schedule xlsx
+│   ├── build_schedule.py       # Builds config/news_sched.csv from the monitoring schedule xlsx
+│   ├── batch.py                # Day-by-day runner, daily checks, manifest, monthly assembly
+│   └── assemble.py             # python -m extractor.assemble: monthly CSVs from day files
 │
 ├── pipeline/
 │   ├── orchestrator.py         # Coordinates all steps end-to-end
@@ -72,6 +75,7 @@ cfmm-broadcast-diarization/
 │   └── news_sched.csv          # Generated from the xlsx: what extract.py searches and ingest filters on
 │
 ├── prompts/                    # YAML prompt templates for each Gemini agent
+├── tests/                      # Offline tests: python -m unittest discover -s tests -v
 ├── model/                      # Old DeBERTa checkpoint, used only by archive/ (not tracked; not needed to run)
 ├── data/
 │   ├── input/                  # Place Critical Mention CSV exports here
@@ -197,6 +201,37 @@ python -m extractor.build_schedule           # write config/news_sched.csv
 **Caveats.**
 - The extractor automates Critical Mention's website, not an official API. When their UI changes (menus, CSS classes), steps can time out; screenshots and page HTML are saved to `logs/extractor_debug/`. Check that automated access is allowed under your account's terms before using it.
 - A full day for six channels takes a while: each result page is added to the report with deliberate pauses.
+
+---
+
+## Extracting a long range (e.g. all of 2026)
+
+`extract_range.py` runs the extractor **one day at a time**, so a failure costs at most one day. Each day gets its own Critical Mention report and its own CSV, which is checked against the schedule before it counts. Progress is kept in a manifest, so an interrupted run resumes where it stopped.
+
+```powershell
+python extract_range.py --from 2026-01-01 --to 2026-12-31 --dry_run   # plan only: days, windows, minutes per month
+python extract_range.py --from 2026-01-01 --to 2026-12-31             # run; rerun the same command to resume
+python -m extractor.assemble --month 2026-01                          # build one monthly CSV by hand
+```
+
+```
+data/input/2026/manifest.json                     status of every day
+data/input/2026/days/critical_mention_2026-01-01.csv   one checked CSV per day (kept)
+data/input/critical_mention_2026-01.csv           monthly file, built when every day of the month is finished
+```
+
+- **Days not yet over are skipped:** `--to` is capped at yesterday (UK time); rerun later with the same `--from` to add the rest.
+- **Checks per day:** required columns; every row dated that day; only expected channels; duplicates counted; coverage = minutes found / minutes scheduled. `done` needs >= 95% coverage and no empty window. If the same minutes are missing on two attempts in a row, the day is accepted as `gaps` (Critical Mention doesn't have them, e.g. a programme off air on a bank holiday). The time-zone label in the file (`GMT`/`BST`) is recorded per day.
+- **Retries:** each search window is retried once; each day up to `--max_attempts` (default 3) times, waiting 1, 5 then 15 minutes; failed days get a second pass at the end. A worse retry never replaces a better file.
+- **Circuit breaker:** after `--stop_after_failures` (default 3) failed days in a row, the run stops: that pattern means login, a site change or access being blocked, not a bad day. Fix it and rerun the same command.
+- **Safe writes:** downloads land in a staging folder and are moved into `days/` only after passing the checks; the manifest is replaced atomically, so a crash never leaves a half-written file.
+- **Reports:** each day's report is deleted from Critical Mention after its CSV is saved (`--keep_reports` to keep them). The delete acts only on the report with that day's exact, unique name; if it can't confirm the delete it leaves the report and saves a screenshot to `logs/extractor_debug/`. A failed attempt deletes its own report too. Reports it could not confirm deleted (e.g. after Ctrl+C) are listed in the manifest and in the end-of-run summary; `python -m extractor.delete_reports --leftovers` deletes them (only exact `Auto ...` names it created).
+- **Stopping:** one Ctrl+C stops the run; rerun the same command to resume.
+- **Sleep:** Windows is asked not to sleep while the run is going (released when it ends; no settings changed).
+- **Monthly files:** built automatically at the end of a run for every month whose days are all `done`/`gaps`; `python -m extractor.assemble --all` rebuilds them, `--allow_incomplete` builds a month with days missing and lists them. Diarize with `python main.py --filename critical_mention_2026-01`.
+- **Tests:** `python -m unittest discover -s tests -v` runs the offline tests (no login, no cost).
+
+Full year 2026 (to 13 Dec): 347 days, 9,756 search windows, about 1.32 million scheduled minutes; roughly 6 minutes per weekday and 3–4 per weekend day, so about 33 hours of extraction.
 
 ---
 
