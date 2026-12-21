@@ -77,7 +77,8 @@ class ChunkTest(unittest.TestCase):
         self.assertEqual(chunks[1]["context"], "Sentence 1.")      # the group just before
 
     def test_resume_chunks_only_pending_groups_but_keeps_context(self):
-        chunks = build_chunks(self.groups, pending_ids={"g3", "g4"}, max_minutes=30)
+        chunks = build_chunks(self.groups, pending_ids={"g3", "g4"}, max_minutes=30,
+                              context_minutes=5)
         self.assertEqual([[g["group_id"] for g in c["groups"]] for c in chunks], [["g3", "g4"]])
         self.assertEqual(chunks[0]["context"], "Sentence 2.")
 
@@ -191,6 +192,18 @@ class BakeoffRechunkTest(unittest.TestCase):
                          [("X", 1), ("X", 1), ("X", 1), ("Y", 4), ("y", 4), ("y", 4), ("Z", 7), ("Z", 7)])
 
 
+class BakeoffLongLeadInTest(unittest.TestCase):
+    def test_lead_in_reaches_back_before_the_sample_chunk(self):
+        from eval.bakeoff import rechunk
+        day = [group(f"g{i}", f"07:{i * 5:02d}:00", f"S{i}.", end=f"07:{i * 5 + 4:02d}:00")
+               for i in range(8)]
+        chunk = build_chunks(day[4:], max_minutes=30)[0]          # 07:20-07:39
+        subs = rechunk(chunk, 5, day, context_minutes=15)
+        self.assertEqual([s["groups"][0]["group_id"] for s in subs], ["g4", "g5", "g6", "g7"])
+        self.assertEqual(subs[0]["context"], "S1. S2. S3.")       # 15 minutes before 07:20
+        self.assertEqual(subs[3]["context"], "S4. S5. S6.")
+
+
 class BakeoffLegacyAlignmentTest(unittest.TestCase):
     def test_runs_of_dropped_units_and_turn_starts(self):
         from eval.bakeoff import _units_from_speakers
@@ -252,9 +265,16 @@ class AgentTest(unittest.TestCase):
 
     def _run(self):
         from pipeline.window_diarize import ModelSettings, WindowDiarizationAgent
+        from unittest import mock
+        import pipeline.window_diarize as wd
         agent = WindowDiarizationAgent(self.db, settings=ModelSettings("gemini-3.1-flash-lite", ""))
         agent.client = _FakeClient()
-        agent.diarize()
+        # One 15-minute chunk of three groups, whatever WINDOW_MAX_MINUTES is, so the
+        # blocked-chunk path has something to split.
+        real = wd.build_chunks
+        with mock.patch.object(wd, "build_chunks",
+                               lambda groups, pending_ids=None: real(groups, pending_ids, max_minutes=30)):
+            agent.diarize()
         return agent
 
     def test_blocked_chunk_is_retried_group_by_group(self):

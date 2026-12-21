@@ -181,8 +181,14 @@ ATTRIBUTION_OVER_CHUNK_SEGMENTS = 40
 # turn; turn text is rebuilt verbatim from the units, so output tokens stay small and quotes
 # match the Critical Mention source exactly.
 # --------------------------------------------------------------------------------------- #
-WINDOW_MAX_MINUTES = 30          # minutes of transcript per LLM call (one programme chunk)
-WINDOW_CONTEXT_MINUTES = 5       # preceding minutes shown read-only, so names carry over
+# Bake-off 2026-12-22 (eval/bakeoff.py, 3.1 Flash-Lite, Dec 2026 sample): smaller chunks find
+# far more speaker changes (boundary F1 within one unit: 30 min 0.74, 15 min 0.80, 10 min 0.83,
+# 5 min 0.88) at roughly double the cost of 30-minute chunks; 5 minutes = one group per call.
+# A 30-minute read-only lead-in then recovers names lost to the short chunks (name accuracy
+# 5-min lead-in 0.71, 15-min 0.75, 30-min 0.80) for about 14% more cost ($0.069 vs $0.060 per
+# broadcast hour realtime; half that in batch). Lead-in is input-only, the cheapest token.
+WINDOW_MAX_MINUTES = 5           # minutes of transcript per LLM call (one programme chunk)
+WINDOW_CONTEXT_MINUTES = 30      # preceding minutes shown read-only, so names carry over
 WINDOW_UNIT_MAX_WORDS = 50       # sentence units longer than this are split at commas
 WINDOW_CONCURRENCY = 5           # realtime mode: simultaneous in-flight requests
 WINDOW_MAX_RETRIES = 5           # realtime mode: transient retries per chunk

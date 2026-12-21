@@ -31,9 +31,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--engine",
         choices=ENGINES,
-        default="legacy",
-        help="legacy: five LLM stages per 5-minute group. window: one call per programme "
-             "chunk with verbatim text and content labels (see README)"
+        default="window",
+        help="window (default): one call per 5-minute chunk with a read-only lead-in, verbatim "
+             "text and content labels. legacy: the previous five-stage pipeline (see README)"
     )
     parser.add_argument(
         "--batch",
@@ -50,6 +50,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.engine == "legacy" and (args.batch or args.verify):
         parser.error("--batch and --verify need --engine window")
+    if args.engine == "window" and args.test not in (None, "group", "punctuation", "attribution"):
+        parser.error("with the window engine, --test can be group, punctuation or attribution "
+                     "(the other steps belong to --engine legacy)")
 
     diarize = DiarizationPipeline(str(args.filename), limit=args.limit, stop_after=args.test,
                                   engine=args.engine, batch=args.batch, verify=args.verify)

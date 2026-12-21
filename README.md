@@ -14,7 +14,7 @@ The output is a windowed Excel file where each row represents a contiguous broad
 
 ## Pipeline Workflow
 
-The pipeline executes the following steps in order:
+There are two engines. The **window engine** is the default (see [below](#window-engine-default---engine-window)). The table here describes the older **legacy engine**, still available with `--engine legacy`:
 
 | Step | Name | Description |
 |------|------|-------------|
@@ -31,15 +31,15 @@ The pipeline executes the following steps in order:
 
 Progress is persisted to a local SQLite database after each step, so interrupted runs resume where they left off rather than restarting from scratch.
 
-### Window engine (`--engine window`)
+### Window engine (default, `--engine window`)
 
-A cheaper path built for the recent exports, which arrive **already punctuated** (97% of December 2026 rows). It makes one Gemini call per programme chunk instead of five calls per 5-minute group:
+Built for the recent exports, which arrive **already punctuated** (97% of December 2026 rows). It makes one Gemini call per 5-minute chunk instead of five calls per 5-minute group. On the December bake-off sample it beat the legacy engine on speaker changes, speaker grouping and names, at a lower cost (see [the bake-off](#choosing-a-model-the-bake-off)):
 
 | Step | Name | Description |
 |------|------|-------------|
 | 1–2 | **Ingest, Group** | As above |
 | 3 | **Punctuation gate** | A code check sends only groups that arrived without punctuation to the punctuation agent; the rest are used as they are (`punctuation_source = source`) |
-| 4 | **Window diarization** | Each run of one programme is cut into chunks of up to `WINDOW_MAX_MINUTES` (30), with the previous `WINDOW_CONTEXT_MINUTES` (5) shown read-only so names carry over. The model sees numbered sentence units and returns a speaker roster plus, per turn, a unit range, speaker, confidence and a **content label** (`news`, `advert`, `promo`, `weather`, `sport`, `other`). Turn text is rebuilt **verbatim** from the units (only `>>` markers removed), so quotes match Critical Mention exactly and output tokens stay small |
+| 4 | **Window diarization** | Each run of one programme is cut into chunks of up to `WINDOW_MAX_MINUTES` (5), with the previous `WINDOW_CONTEXT_MINUTES` (30) shown read-only so names introduced earlier carry over. The model sees numbered sentence units and returns a speaker roster plus, per turn, a unit range, speaker, confidence and a **content label** (`news`, `advert`, `promo`, `weather`, `sport`, `other`). Turn text is rebuilt **verbatim** from the units (only `>>` markers removed), so quotes match Critical Mention exactly and output tokens stay small |
 | 5 | **Verification** | Only with `--verify` |
 | 6–7 | **Stitching, Export** | As above |
 
@@ -52,8 +52,8 @@ Differences from the legacy engine:
 - **Thinking is set to `LOW`** (`WINDOW_THINKING_LEVEL`, or `GEMINI_THINKING_LEVEL` in `.env`). Thinking tokens are billed as output; the window engine counts them in its cost, the legacy stages do not.
 
 ```powershell
-python main.py --filename critical_mention_2026-12 --engine window --limit 300   # realtime test
-python main.py --filename critical_mention_2026-12 --engine window --batch         # full month
+python main.py --filename critical_mention_2026-12 --limit 300   # realtime test
+python main.py --filename critical_mention_2026-12 --batch        # full month, half price
 ```
 
 Which model to use is decided by the bake-off below, not by price tables.
@@ -180,7 +180,7 @@ python main.py --filename critical_mention_2026-12-11 --limit 50                
 python main.py --filename critical_mention_2026-12-11                                     # full run -> data/output/critical_mention_2026-12-11_dialogues.xlsx
 ```
 
-Rough cost: about $0.09 of Gemini usage per broadcast hour, so roughly $6 for a full day of all 13 channels. The exact cost is printed at the end of every run.
+Rough cost (window engine, `gemini-3.1-flash-lite`, December 2026 bake-off): about $0.07 of Gemini usage per broadcast hour in realtime, or $0.035 with `--batch`. A full day of all 13 channels (about 67 broadcast hours) is roughly $4.60 realtime or $2.30 batch; a full month is roughly $135 or $67. The legacy engine cost at least $0.08 per hour. The exact cost is printed at the end of every run.
 
 ---
 
@@ -276,7 +276,7 @@ The `--filename` argument should be the name of your CSV file **without** the `.
 |------|-------------|
 | `--limit [n]` | Process only the first `n` rows — useful for testing on a small sample |
 | `--test [step]` | Stop the pipeline after a specific step — useful for debugging a single stage |
-| `--engine legacy\|window` | `legacy` (default): the five-stage pipeline. `window`: see [Window engine](#window-engine---engine-window) |
+| `--engine window\|legacy` | `window` (default): see [Window engine](#window-engine-default---engine-window). `legacy`: the five-stage pipeline |
 | `--batch` | Window engine: one Gemini Batch API job at half price; rerun to resume |
 | `--verify` | Window engine: also re-check turns below `VERIFICATION_CONFIDENCE_THRESHOLD` |
 
@@ -286,10 +286,12 @@ The `--filename` argument should be the name of your CSV file **without** the `.
 group | relevance | punctuation | count | segmentation | attribution
 ```
 
-**Example — run only through the relevance filter on 50 rows:**
+With the window engine only `group`, `punctuation` and `attribution` apply (`attribution` stops after diarization, before the export).
+
+**Example — run only through the relevance filter of the legacy engine on 50 rows:**
 
 ```bash
-python main.py --filename "my_export" --limit 50 --test relevance
+python main.py --filename "my_export" --limit 50 --engine legacy --test relevance
 ```
 
 ---

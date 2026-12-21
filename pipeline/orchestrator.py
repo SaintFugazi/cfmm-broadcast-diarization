@@ -31,7 +31,7 @@ class DiarizationPipeline:
     """Main Diarization Orchestration"""
 
     def __init__(self, filename: str, limit: int = None, stop_after: str = None,
-                 engine: str = "legacy", batch: bool = False, verify: bool = False):
+                 engine: str = "window", batch: bool = False, verify: bool = False):
         self.filename = filename
         self.limit = limit
         self.stop_after = stop_after

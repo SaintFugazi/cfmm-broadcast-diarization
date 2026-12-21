@@ -43,7 +43,8 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.constants import GEMINI_RPM_LIMIT, WINDOW_MAX_OUTPUT_TOKENS  # noqa: E402
+from config.constants import GEMINI_RPM_LIMIT, WINDOW_CONTEXT_MINUTES, \
+    WINDOW_MAX_OUTPUT_TOKENS  # noqa: E402
 from pipeline.windowing import build_chunks, clean_text, needs_punctuation, render_transcript  # noqa: E402
 from utils.gemini_calls import add_usage, cost_usd  # noqa: E402
 from utils.rate_limit import AsyncRateLimiter, SafetyBlockedError  # noqa: E402
@@ -160,11 +161,18 @@ def cmd_run(args):
         return [r for parts in await asyncio.gather(*(one(s, limiter, sem) for s in subs))
                 for r in parts]
 
+    all_groups = _all_groups() if args.context_minutes else None
+
     async def main():
         limiter, sem = AsyncRateLimiter(GEMINI_RPM_LIMIT), asyncio.Semaphore(args.concurrency)
         # One list of sub-chunk results per sample chunk (a single chunk unless --max_minutes).
         async def per_chunk(c):
-            subs = rechunk(c, args.max_minutes) if args.max_minutes else [c]
+            if args.context_minutes:
+                subs = rechunk(c, args.max_minutes, all_groups, args.context_minutes)
+            elif args.max_minutes:
+                subs = rechunk(c, args.max_minutes)
+            else:
+                subs = [c]
             return await asyncio.gather(*(one(s, limiter, sem) for s in subs))
         out = await asyncio.gather(*(per_chunk(c) for c in sample["chunks"]))
         await client.aio.aclose()
@@ -178,6 +186,7 @@ def cmd_run(args):
         results = {**previous["results"], **results}
     run = {"name": args.name, "model": settings.model, "thinking": settings.thinking_level,
            "temperature": settings.temperature, "max_minutes": args.max_minutes or None,
+           "context_minutes": args.context_minutes or None,
            "usage": usage, "results": results}
     with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f, ensure_ascii=False, indent=1)
@@ -210,6 +219,8 @@ def _merge_parts(chunk, parts):
             status = "error"
     if blocked_groups == len(chunk["groups"]):
         status = "blocked"
+    elif status == "ok" and any(u is None for u in units):
+        status = "error"          # some units never came back labelled
     # Like the pipeline's boundary stitching: a turn that runs across the join of two
     # sub-chunks with the same speaker on both sides is one turn, not two.
     for sub, _, _ in parts[1:]:
@@ -225,12 +236,54 @@ def _merge_parts(chunk, parts):
             "units": units, "errors": [p for _, st, p in parts if st == "error"]}
 
 
-def rechunk(chunk, max_minutes):
-    """Split a sample chunk into production-style chunks of at most `max_minutes`; the
-    first keeps the chunk's own lead-in, the others get the preceding groups as context."""
-    subs = build_chunks(chunk["groups"], max_minutes=max_minutes)
-    subs[0]["context"] = chunk["context"]
+SAMPLE_CONTEXT_MINUTES = 5   # lead-in the fixed sample was cut with; earlier runs used it
+
+
+def rechunk(chunk, max_minutes, all_groups=None, context_minutes=None):
+    """Split a sample chunk into production-style chunks of at most `max_minutes`.
+
+    Without `all_groups` the first part keeps the chunk's own lead-in and the others get the
+    preceding SAMPLE_CONTEXT_MINUTES of the chunk, whatever the pipeline default is. With `all_groups` (the whole day, see _all_groups) every
+    part gets `context_minutes` of lead-in exactly as the pipeline would build it, reaching
+    back before the sample chunk where needed."""
+    if all_groups is None:
+        subs = build_chunks(chunk["groups"], max_minutes=max_minutes,
+                            context_minutes=SAMPLE_CONTEXT_MINUTES)
+        subs[0]["context"] = chunk["context"]
+        return subs
+    day = [g for g in all_groups if g["broadcast_date"] == chunk["broadcast_date"]
+           and g["channel_name"] == chunk["channel_name"]]
+    subs = build_chunks(day, pending_ids={g["group_id"] for g in chunk["groups"]},
+                        max_minutes=max_minutes or 10 ** 6,
+                        context_minutes=context_minutes or WINDOW_CONTEXT_MINUTES)
+    covered = [g["group_id"] for s in subs for g in s["groups"]]
+    if covered != [g["group_id"] for g in chunk["groups"]]:
+        raise RuntimeError(f"re-cutting chunk {chunk['chunk_id']} lost groups "
+                           f"({len(covered)}/{len(chunk['groups'])}); delete eval/out/groups.json")
     return subs
+
+
+def _all_groups():
+    """Every group of the sampled channel-days (the FULL sample, whatever --limit says),
+    rebuilt from the export once and cached."""
+    sample = _load_sample()
+    wanted = {(c["broadcast_date"], c["channel_name"]) for c in sample["chunks"]}
+    path = os.path.join(OUT, "groups.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            groups = json.load(f)
+        if {(g["broadcast_date"], g["channel_name"]) for g in groups} >= wanted:
+            return groups
+    from pipeline.group import GroupTranscript
+    from utils.csv_loader import CSVLoader
+    from utils.db_manager import DatabaseManager
+    db = DatabaseManager(os.path.join(tempfile.mkdtemp(), "groups.db"))
+    GroupTranscript(db, CSVLoader.load(sample["csv"])).group()
+    groups = [g for g in db.get_groups_for_windows()
+              if (g["broadcast_date"], g["channel_name"]) in wanted]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(groups, f, ensure_ascii=False)
+    return groups
 
 
 # --------------------------------------------------------------------------------------- #
@@ -396,7 +449,8 @@ def cmd_score(args):
         rows.append({
             "run": run["name"] + (" (reference)" if run is ref else ""),
             "model": run["model"] + (f" / {run.get('thinking')}" if run.get("thinking") else "")
-                     + (f" / {run['max_minutes']}min" if run.get("max_minutes") else ""),
+                     + (f" / {run['max_minutes']}min" if run.get("max_minutes") else "")
+                     + (f" +{run['context_minutes']}ctx" if run.get("context_minutes") else ""),
             "turn_f1": (round(2 * p * r / (p + r), 3) if p + r else 0.0) if tot["units"] else None,
             "turn_f1_pm1": (round(2 * p1 * r1 / (p1 + r1), 3) if p1 + r1 else 0.0) if tot["units"] else None,
             "who_is_who": round(tot["who"] / tot["units"], 3) if tot["units"] else None,
@@ -466,6 +520,9 @@ def main():
     r.add_argument("--max_minutes", type=int, default=0,
                    help="re-cut each sample chunk into chunks of at most N minutes "
                         "(scored against the same reference)")
+    r.add_argument("--context_minutes", type=int, default=0,
+                   help="lead-in per chunk, rebuilt from the export "
+                        "(default: as sampled, SAMPLE_CONTEXT_MINUTES)")
     r.add_argument("--max_output", type=int, default=0,
                    help="output token cap incl. thinking (default WINDOW_MAX_OUTPUT_TOKENS)")
     r.add_argument("--retry_failed", action="store_true",
