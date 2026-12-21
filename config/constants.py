@@ -207,9 +207,12 @@ PUNCTUATION_GATE_MAX_MARKS_PER_100_WORDS = 1.0   # . ? ! and commas, per 100 wor
 # Prices (USD per 1M tokens) for cost reports: (input, output incl. thinking).
 # VERIFY against https://ai.google.dev/gemini-api/docs/pricing before relying on them.
 # Batch API jobs are billed at BATCH_DISCOUNT of these rates.
+# Checked 2026-12-21 (Gemini API pricing page, prompts up to 200k tokens).
 MODEL_PRICES = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
 }
 BATCH_DISCOUNT = 0.5
 

@@ -43,7 +43,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.constants import GEMINI_RPM_LIMIT  # noqa: E402
+from config.constants import GEMINI_RPM_LIMIT, WINDOW_MAX_OUTPUT_TOKENS  # noqa: E402
 from pipeline.windowing import build_chunks, clean_text, needs_punctuation, render_transcript  # noqa: E402
 from utils.gemini_calls import add_usage, cost_usd  # noqa: E402
 from utils.rate_limit import AsyncRateLimiter, SafetyBlockedError  # noqa: E402
@@ -123,7 +123,19 @@ def cmd_run(args):
         split_chunk
 
     sample = _load_sample()
-    settings = ModelSettings(args.model, args.thinking, temperature=args.temperature)
+    if args.limit:
+        sample["chunks"] = sample["chunks"][:args.limit]       # smoke test
+    run_path = os.path.join(OUT, f"run_{args.name}.json")
+    previous = None
+    if args.retry_failed:
+        # Keep the chunks that worked, redo the rest, and add up the usage of both passes.
+        with open(run_path, encoding="utf-8") as f:
+            previous = json.load(f)
+        sample["chunks"] = [c for c in sample["chunks"]
+                            if previous["results"].get(c["chunk_id"], {}).get("status") != "ok"]
+        print(f"Retrying {len(sample['chunks'])} chunk(s) of {args.name}")
+    settings = ModelSettings(args.model, args.thinking, temperature=args.temperature,
+                             max_output_tokens=args.max_output or WINDOW_MAX_OUTPUT_TOKENS)
     system_prompt, user_template = load_window_prompt()
     client = make_client()
     results, usage = {}, {}
@@ -157,9 +169,12 @@ def cmd_run(args):
     for chunk, parts in zip(sample["chunks"], asyncio.run(main())):
         results[chunk["chunk_id"]] = _merge_parts(chunk, parts)
 
+    if previous:
+        add_usage(usage, previous["usage"])
+        results = {**previous["results"], **results}
     run = {"name": args.name, "model": settings.model, "thinking": settings.thinking_level,
            "temperature": settings.temperature, "usage": usage, "results": results}
-    with open(os.path.join(OUT, f"run_{args.name}.json"), "w", encoding="utf-8") as f:
+    with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f, ensure_ascii=False, indent=1)
     statuses = Counter(r["status"] for r in results.values())
     print(f"{args.name}: {dict(statuses)} | tokens {usage} | est. cost "
@@ -253,13 +268,26 @@ def legacy_labels(db_path, chunk):
     for a, b, size in SequenceMatcher(None, uw, lw, autojunk=False).get_matching_blocks():
         for k in range(size):
             votes[uidx[a + k]][lspk[b + k]] += 1
+    return {"status": "ok", "repairs": 0, "blocked_groups": 0, "errors": [],
+            "units": _units_from_speakers(
+                [votes[i].most_common(1)[0][0] if votes[i] else None
+                 for i in range(len(chunk["units"]))])}
+
+
+def _units_from_speakers(speakers):
+    """Per-unit speaker labels -> unit dicts; a new turn starts wherever the label changes.
+    None (no legacy text aligned there, e.g. dropped as not relevant) stays None."""
     units, prev = [], None
-    for i in range(len(chunk["units"])):
-        spk = votes[i].most_common(1)[0][0] if votes[i] else None
-        start = len(units) + 1 if spk != prev or not units else units[-1]["start"]
-        units.append(None if spk is None else {"speaker": spk, "content": None, "start": start})
+    for i, spk in enumerate(speakers):
+        if spk is None:
+            units.append(None)
+        else:
+            start = units[-1]["start"] if spk == prev and units and units[-1] else i + 1
+            units.append({"speaker": spk, "content": None, "start": start})
         prev = spk
-    return {"status": "ok", "repairs": 0, "blocked_groups": 0, "units": units, "errors": []}
+    return units
+
+
 
 
 # --------------------------------------------------------------------------------------- #
@@ -409,6 +437,11 @@ def main():
     r.add_argument("--thinking", default="", help="MINIMAL/LOW/MEDIUM/HIGH, empty = default")
     r.add_argument("--temperature", type=float, default=None)
     r.add_argument("--concurrency", type=int, default=5)
+    r.add_argument("--limit", type=int, default=0, help="only the first N chunks (smoke test)")
+    r.add_argument("--max_output", type=int, default=0,
+                   help="output token cap incl. thinking (default WINDOW_MAX_OUTPUT_TOKENS)")
+    r.add_argument("--retry_failed", action="store_true",
+                   help="redo only the chunks of an existing run that did not succeed")
     r.set_defaults(fn=cmd_run)
 
     sub.add_parser("legacy_csv", help="write the sample minutes as a CSV for main.py") \

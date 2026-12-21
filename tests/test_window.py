@@ -170,6 +170,14 @@ class RestShapesTest(unittest.TestCase):
         self.assertAlmostEqual(cost_usd("gemini-3.1-flash-lite", usage, batch=True), 0.875)
 
 
+
+class BakeoffLegacyAlignmentTest(unittest.TestCase):
+    def test_runs_of_dropped_units_and_turn_starts(self):
+        from eval.bakeoff import _units_from_speakers
+        units = _units_from_speakers(["A", "A", None, None, "A", "B", "B"])
+        self.assertEqual([u and (u["speaker"], u["start"]) for u in units],
+                         [("A", 1), ("A", 1), None, None, ("A", 5), ("B", 6), ("B", 6)])
+
 # ------------------------------------------------------------------------------------------ #
 # Database + agent with a fake Gemini client
 # ------------------------------------------------------------------------------------------ #
