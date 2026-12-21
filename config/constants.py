@@ -40,6 +40,7 @@ class BlockStatus:
     SEGMENTATION = 'BLOCKED_SEGMENTATION'    # one segment spanning the whole text
     ATTRIBUTION = 'BLOCKED_ATTRIBUTION'      # emitted a single UNKNOWN-speaker turn
     VERIFICATION = 'BLOCKED_VERIFICATION'    # left unverified, excluded from re-check
+    WINDOW = 'BLOCKED_WINDOW'                # window engine: one UNKNOWN turn per group
 
     # --- Retired (kept for back-compat) ---
     NAMES = 'BLOCKED_NAME_EXTRACTION'        # was: name-extraction safety block
@@ -51,6 +52,7 @@ class PunctuationSource:
     LLM = 'llm'        # normal Gemini punctuation
     LOCAL = 'local'    # local model fallback after a safety block
     RAW = 'raw'        # neither worked; original unpunctuated text kept
+    SOURCE = 'source'  # arrived punctuated from Critical Mention; no LLM call (window engine)
 
 # Local punctuation fallback (used only when the Gemini call is safety-blocked).
 LOCAL_PUNCTUATION_MODEL = "kredor/punctuate-all"   # multilingual; backs deepmultilingualpunctuation
@@ -172,6 +174,44 @@ ATTRIBUTION_CACHE_TTL = "1800s"        # context-cache lifetime spanning the att
 # OVER groups: attribute at most this many segments per LLM call so the cleaned-text
 # output stays under the model's generation ceiling. Turns are concatenated across chunks.
 ATTRIBUTION_OVER_CHUNK_SEGMENTS = 40
+
+# --------------------------------------------------------------------------------------- #
+# Window engine (main.py --engine window): one LLM call per chunk of a programme.
+# The model sees numbered sentence units and returns a speaker roster plus unit RANGES per
+# turn; turn text is rebuilt verbatim from the units, so output tokens stay small and quotes
+# match the Critical Mention source exactly.
+# --------------------------------------------------------------------------------------- #
+WINDOW_MAX_MINUTES = 30          # minutes of transcript per LLM call (one programme chunk)
+WINDOW_CONTEXT_MINUTES = 5       # preceding minutes shown read-only, so names carry over
+WINDOW_UNIT_MAX_WORDS = 50       # sentence units longer than this are split at commas
+WINDOW_CONCURRENCY = 5           # realtime mode: simultaneous in-flight requests
+WINDOW_MAX_RETRIES = 5           # realtime mode: transient retries per chunk
+WINDOW_BACKOFF_BASE = 2
+WINDOW_BACKOFF_CAP = 60
+WINDOW_MAX_OUTPUT_TOKENS = 16384 # ranges + roster only; a 30-minute chunk needs ~1-3k
+# Gemini 3 "thinking" is billed as output. "" = model default; else MINIMAL/LOW/MEDIUM/HIGH
+# (not every model accepts every level). Overridable with GEMINI_THINKING_LEVEL in .env.
+WINDOW_THINKING_LEVEL = "LOW"
+WINDOW_TEMPERATURE = None        # None = model default
+BATCH_POLL_SECONDS = 60          # batch mode: how often to check the job
+
+# Content labels the window engine gives each turn. Nothing is dropped: non-news turns are
+# tagged so researchers can filter them out later.
+CONTENT_LABELS = ["news", "advert", "promo", "weather", "sport", "other"]
+
+# Punctuation gate: a group is sent for LLM punctuation only if it is long enough to matter
+# and has almost no punctuation. 97% of the Dec 2026 export arrived punctuated already.
+PUNCTUATION_GATE_MIN_WORDS = 30
+PUNCTUATION_GATE_MAX_MARKS_PER_100_WORDS = 1.0   # . ? ! and commas, per 100 words
+
+# Prices (USD per 1M tokens) for cost reports: (input, output incl. thinking).
+# VERIFY against https://ai.google.dev/gemini-api/docs/pricing before relying on them.
+# Batch API jobs are billed at BATCH_DISCOUNT of these rates.
+MODEL_PRICES = {
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3-flash-preview": (0.50, 3.00),
+}
+BATCH_DISCOUNT = 0.5
 
 # Speaker verification (low-confidence dialogue re-check) settings
 VERIFICATION_CONFIDENCE_THRESHOLD = 0.9   # dialogues below this (or NULL) get verified

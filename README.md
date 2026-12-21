@@ -31,6 +31,33 @@ The pipeline executes the following steps in order:
 
 Progress is persisted to a local SQLite database after each step, so interrupted runs resume where they left off rather than restarting from scratch.
 
+### Window engine (`--engine window`)
+
+A cheaper path built for the recent exports, which arrive **already punctuated** (97% of December 2026 rows). It makes one Gemini call per programme chunk instead of five calls per 5-minute group:
+
+| Step | Name | Description |
+|------|------|-------------|
+| 1–2 | **Ingest, Group** | As above |
+| 3 | **Punctuation gate** | A code check sends only groups that arrived without punctuation to the punctuation agent; the rest are used as they are (`punctuation_source = source`) |
+| 4 | **Window diarization** | Each run of one programme is cut into chunks of up to `WINDOW_MAX_MINUTES` (30), with the previous `WINDOW_CONTEXT_MINUTES` (5) shown read-only so names carry over. The model sees numbered sentence units and returns a speaker roster plus, per turn, a unit range, speaker, confidence and a **content label** (`news`, `advert`, `promo`, `weather`, `sport`, `other`). Turn text is rebuilt **verbatim** from the units (only `>>` markers removed), so quotes match Critical Mention exactly and output tokens stay small |
+| 5 | **Verification** | Only with `--verify` |
+| 6–7 | **Stitching, Export** | As above |
+
+Differences from the legacy engine:
+
+- **Nothing is filtered out.** Non-news turns are kept and tagged; the export shows them as `**Speaker ( Voiceover )** [advert] : ...` and the `content_mix` column gives each window's share of words per label.
+- **Text is not rewritten.** Filler words and ASR misspellings stay as broadcast.
+- **Safety blocks cost at most one 5-minute group.** A refused chunk is retried group by group; a group that is still refused gets one `UNKNOWN` turn flagged `BLOCKED_WINDOW`.
+- **`--batch`** sends every chunk as one [Gemini Batch API](https://ai.google.dev/gemini-api/docs/batch-mode) job at half price. Results take minutes to hours; the job name is saved next to the database, so rerunning the same command resumes the job instead of paying twice. Chunks the batch could not finish are retried in realtime.
+- **Thinking is set to `LOW`** (`WINDOW_THINKING_LEVEL`, or `GEMINI_THINKING_LEVEL` in `.env`). Thinking tokens are billed as output; the window engine counts them in its cost, the legacy stages do not.
+
+```powershell
+python main.py --filename critical_mention_2026-12 --engine window --limit 300   # realtime test
+python main.py --filename critical_mention_2026-12 --engine window --batch         # full month
+```
+
+Which model to use is decided by the bake-off below, not by price tables.
+
 ---
 
 ## Project Structure
@@ -249,6 +276,9 @@ The `--filename` argument should be the name of your CSV file **without** the `.
 |------|-------------|
 | `--limit [n]` | Process only the first `n` rows — useful for testing on a small sample |
 | `--test [step]` | Stop the pipeline after a specific step — useful for debugging a single stage |
+| `--engine legacy\|window` | `legacy` (default): the five-stage pipeline. `window`: see [Window engine](#window-engine---engine-window) |
+| `--batch` | Window engine: one Gemini Batch API job at half price; rerun to resume |
+| `--verify` | Window engine: also re-check turns below `VERIFICATION_CONFIDENCE_THRESHOLD` |
 
 ### `--test` step options
 
@@ -266,7 +296,7 @@ python main.py --filename "my_export" --limit 50 --test relevance
 
 ## Output
 
-A `.xlsx` file is written to `data/output/` with one row per broadcast window. A window is formed by merging consecutive grouped transcript blocks whose broadcast times are within `GROUP_MAX_MINUTES` of each other.
+A `.xlsx` file is written to `data/output/`. Sheet `windows` has one row per broadcast window; sheet `turns` has one row per speaker turn (speaker, role, speaker type, content label, confidence, block status), which is the easiest place to filter. A window is formed by merging consecutive grouped transcript blocks whose broadcast times are within `GROUP_MAX_MINUTES` of each other.
 
 | Column | Description |
 |--------|-------------|
@@ -277,6 +307,7 @@ A `.xlsx` file is written to `data/output/` with one row per broadcast window. A
 | `broadcast_time` | Time range of the window, first to last 1-minute clip (`HH:MM:SS - HH:MM:SS`, e.g. `07:40:00 - 07:49:00`) |
 | `duration_min` | Minutes the window spans, counting both ends (`07:40`–`07:49` is 10) |
 | `n_segments` | Total number of attributed dialogue turns in the window |
+| `content_mix` | Window engine: share of the window's words per content label, e.g. `news 86%, advert 14%` |
 | `speakers` | Unique speakers in order of first appearance, comma-separated. Labels for the same person within a window are merged into the fullest one ("Ali" into "Ali Fortescue", "Host / Dawn" into "Dawn Neesom"); the `dialogues` table keeps the original labels |
 | `stitched_dialogue` | Full dialogue text, grouped by transcript block with timestamps |
 | `diarized_dialogue` | Speaker-labelled dialogue; consecutive turns from the same speaker are merged under one heading |
@@ -284,6 +315,21 @@ A `.xlsx` file is written to `data/output/` with one row per broadcast window. A
 If `--limit` was used, the output filename will include the limit value (e.g. `my_export_limit_50_dialogues.xlsx`) so test runs do not overwrite full runs.
 
 ---
+
+## Choosing a model: the bake-off
+
+`eval/bakeoff.py` runs several Gemini models over the **same** fixed sample of chunks (3 per channel by default), scores each one against a reference model, and writes a side-by-side review sheet so a person can check the reference itself. Outputs go to `eval/out/` (git-ignored).
+
+```powershell
+python -m eval.bakeoff models                                    # model ids your key can use
+python -m eval.bakeoff sample --csv data\input\critical_mention_2026-12.csv
+python -m eval.bakeoff run --name ref --model <strongest model> --thinking HIGH
+python -m eval.bakeoff run --name lite-low --model gemini-3.1-flash-lite --thinking LOW
+python -m eval.bakeoff run --name flash-low --model gemini-3-flash-preview --thinking LOW
+python -m eval.bakeoff score --reference ref --candidates lite-low flash-low
+```
+
+Scores per run: `turn_f1` (speaker changes in the same places), `who_is_who` (same speaker clusters, names ignored), `name_acc` (same person named, where the reference gives a name), `content_acc` / `news_agree` (content labels), `unknown`, `blocked`, and cost per broadcast hour in realtime and batch. To score the legacy engine on the same minutes: `python -m eval.bakeoff legacy_csv`, then `python main.py --filename eval_sample`, then add `--legacy_db eval_sample.db --legacy_cost <its TOTAL COST>` to `score`.
 
 ## Notes
 

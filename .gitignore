@@ -69,3 +69,7 @@ export.txt
 summary.txt
 
 .claude
+
+# Bake-off samples, model outputs and review sheets
+eval/out/
+*.batch.json*

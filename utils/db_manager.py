@@ -154,6 +154,17 @@ class DatabaseManager:
             if "note" not in dialogue_columns:
                 cursor.execute('ALTER TABLE dialogues ADD COLUMN note TEXT')
                 conn.commit()
+            # Window engine: what the turn is (news/advert/promo/weather/sport/other).
+            # NULL for turns written by the legacy stages.
+            if "content" not in dialogue_columns:
+                cursor.execute('ALTER TABLE dialogues ADD COLUMN content TEXT')
+                conn.commit()
+
+            # Migration: content mix per export window (NULL in legacy runs).
+            cursor.execute("PRAGMA table_info(final)")
+            if "content_mix" not in {row[1] for row in cursor.fetchall()}:
+                cursor.execute('ALTER TABLE final ADD COLUMN content_mix TEXT')
+                conn.commit()
 
     def insert_grouped(self, transcript_data: List[Dict[str, str]]) -> None:
         """Insert grouped data"""
@@ -315,12 +326,57 @@ class DatabaseManager:
             for row in rows:
                 try:
                     cursor.execute(
-                        "INSERT INTO dialogues (dialogue_id, group_id, program_id, broadcast_time, dialogue, speaker, role, confidence_score, block_status, order_index, speaker_type, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (row['dialogue_id'], row['group_id'], row['program_id'], row['broadcast_time'], row['dialogue'], row.get('speaker'), row.get('role'), row.get('confidence_score'), row.get('block_status'), row.get('order_index'), row.get('speaker_type'), row.get('note'))
+                        "INSERT INTO dialogues (dialogue_id, group_id, program_id, broadcast_time, dialogue, speaker, role, confidence_score, block_status, order_index, speaker_type, note, content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (row['dialogue_id'], row['group_id'], row['program_id'], row['broadcast_time'], row['dialogue'], row.get('speaker'), row.get('role'), row.get('confidence_score'), row.get('block_status'), row.get('order_index'), row.get('speaker_type'), row.get('note'), row.get('content'))
                     )
                 except sqlite3.IntegrityError:
                     logger.warning(f"Dialogue ID already exists: {row['dialogue_id']}")
             conn.commit()
+
+    def replace_dialogues(self, group_ids: List[str], rows: List[Dict[str, Any]],
+                          status: str = None, block_status=_UNSET) -> None:
+        """Window engine: atomically replace the dialogues of `group_ids` with `rows` and
+        (optionally) set those groups' status / block_status, so a rerun never leaves a
+        chunk half-written or duplicated."""
+        if not group_ids:
+            return
+        marks = ",".join("?" for _ in group_ids)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"DELETE FROM dialogues WHERE group_id IN ({marks})", tuple(group_ids))
+            for row in rows:
+                cursor.execute(
+                    "INSERT INTO dialogues (dialogue_id, group_id, program_id, broadcast_time, dialogue, speaker, role, confidence_score, block_status, order_index, speaker_type, note, content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (row['dialogue_id'], row['group_id'], row['program_id'], row['broadcast_time'], row['dialogue'], row.get('speaker'), row.get('role'), row.get('confidence_score'), row.get('block_status'), row.get('order_index'), row.get('speaker_type'), row.get('note'), row.get('content'))
+                )
+            if status is not None:
+                cursor.execute(f"UPDATE grouped SET status = ? WHERE group_id IN ({marks})",
+                               (status, *group_ids))
+            if block_status is not _UNSET:
+                cursor.execute(f"UPDATE grouped SET block_status = ? WHERE group_id IN ({marks})",
+                               (block_status, *group_ids))
+            conn.commit()
+
+    def set_status_many(self, group_ids: List[str], status: str) -> None:
+        if not group_ids:
+            return
+        marks = ",".join("?" for _ in group_ids)
+        with self.get_connection() as conn:
+            conn.execute(f"UPDATE grouped SET status = ? WHERE group_id IN ({marks})",
+                         (status, *group_ids))
+            conn.commit()
+
+    def get_groups_for_windows(self) -> List[Dict]:
+        """Every group in time order, with what the window engine needs to build chunks."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT group_id, broadcast_date, broadcast_time, broadcast_end_time,
+                       program_title, channel_name, plain_text, program_id, status
+                FROM grouped
+                ORDER BY broadcast_date, channel_name, broadcast_time
+            """)
+            return [dict(row) for row in cursor.fetchall()]
 
     def get_low_confidence_dialogues(self, threshold: float) -> List[Dict]:
         """Return dialogues needing verification — confidence below `threshold` or NULL —
@@ -426,12 +482,13 @@ class DatabaseManager:
                     d.role               AS "Role",
                     d.speaker_type       AS "Speaker Type",
                     d.note               AS "Note",
+                    d.content            AS "Content",
                     d.confidence_score   AS "Confidence Score",
                     d.verification_score AS "Verification Score",
                     COALESCE(d.block_status, g.block_status) AS "Block Status"
                 FROM dialogues d
                 JOIN grouped g ON d.group_id = g.group_id
-                ORDER BY g.broadcast_date, d.broadcast_time, d.order_index
+                ORDER BY g.broadcast_date, g.channel_name, d.broadcast_time, d.order_index
             """)
             return [dict(row) for row in cursor.fetchall()]
 
@@ -460,7 +517,7 @@ class DatabaseManager:
 
             dialogues_by_group = defaultdict(list)
             for row in conn.execute("""
-                SELECT group_id, speaker, dialogue, order_index
+                SELECT group_id, speaker, dialogue, order_index, content
                 FROM dialogues
                 ORDER BY group_id, order_index
             """):
@@ -468,6 +525,7 @@ class DatabaseManager:
                     "speaker": row["speaker"],
                     "dialogue": row["dialogue"],
                     "order_index": row["order_index"],
+                    "content": row["content"],
                 })
 
             windows = []
@@ -543,30 +601,49 @@ class DatabaseManager:
                     stitched_parts.append(f"[{g['broadcast_time']}] {text}")
                 stitched_dialogue = "\n\n".join(stitched_parts)
 
+                # Consecutive turns merge under one heading when speaker AND content match.
+                # Non-news turns (window engine) carry their label: "[advert]".
+                def heading(speaker, content):
+                    tag = f" [{content}]" if content and content != "news" else ""
+                    return f"**Speaker ( {speaker} )**{tag}"
+
                 diarized_parts = []
-                current_speaker = all_dialogues[0]["speaker"]
+                current_key = (all_dialogues[0]["speaker"], all_dialogues[0].get("content"))
                 current_texts = [all_dialogues[0]["dialogue"] or ""]
                 for d in all_dialogues[1:]:
-                    spk = d["speaker"]
-                    if spk == current_speaker:
+                    key = (d["speaker"], d.get("content"))
+                    if key == current_key:
                         current_texts.append(d["dialogue"] or "")
                     else:
                         diarized_parts.append(
-                            f"**Speaker ( {current_speaker} )** : {' '.join(t for t in current_texts if t)}"
+                            f"{heading(*current_key)} : {' '.join(t for t in current_texts if t)}"
                         )
-                        current_speaker = spk
+                        current_key = key
                         current_texts = [d["dialogue"] or ""]
                 diarized_parts.append(
-                    f"**Speaker ( {current_speaker} )** : {' '.join(t for t in current_texts if t)}"
+                    f"{heading(*current_key)} : {' '.join(t for t in current_texts if t)}"
                 )
                 diarized_dialogue = "\n\n".join(diarized_parts)
 
+                # Share of the window's words per content label, e.g. "news 82%, advert 18%".
+                content_words = Counter()
+                for d in all_dialogues:
+                    if d.get("content"):
+                        content_words[d["content"]] += len((d["dialogue"] or "").split())
+                total_words = sum(content_words.values())
+                content_mix = ", ".join(
+                    f"{label} {round(100 * n / total_words)}%"
+                    for label, n in content_words.most_common()
+                ) if total_words else None
+
                 conn.execute("""
                     INSERT INTO final (program_title, channel_name, broadcast_date, broadcast_time,
-                                       duration_min, n_segments, speakers, stitched_dialogue, diarized_dialogue)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       duration_min, n_segments, speakers, stitched_dialogue,
+                                       diarized_dialogue, content_mix)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (program_title, channel_name, broadcast_date, broadcast_time,
-                      duration_min, n_segments, speakers, stitched_dialogue, diarized_dialogue))
+                      duration_min, n_segments, speakers, stitched_dialogue, diarized_dialogue,
+                      content_mix))
 
             conn.commit()
             if estimated_ends:
@@ -581,7 +658,7 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT window_id, program_title, channel_name, broadcast_date,
-                       broadcast_time, duration_min, n_segments, speakers,
+                       broadcast_time, duration_min, n_segments, speakers, content_mix,
                        stitched_dialogue, diarized_dialogue
                 FROM final
                 ORDER BY broadcast_date, channel_name, broadcast_time

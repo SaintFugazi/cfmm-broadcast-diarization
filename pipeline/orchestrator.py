@@ -8,29 +8,36 @@ from .segmentation import SegmentationAgent, IndexedSegmentationAgent
 from .attribution import AttributionAgent
 from .verify import VerificationAgent
 from .count import TokenCounter
+from .window_diarize import WindowDiarizationAgent
+from .windowing import needs_punctuation
 
 from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
+from utils.gemini_calls import cost_usd
 from config.constants import (
     RowStatus,
     COUNT_OVER,
-    GEMINI_INPUT_COST_PER_1M,
-    GEMINI_OUTPUT_COST_PER_1M,
+    PunctuationSource,
     VERIFICATION_CONFIDENCE_THRESHOLD,
 )
 
 logger = get_logger(__name__)
 
 STEPS = ["group", "relevance", "punctuation", "count", "segmentation", "attribution"]
+ENGINES = ["legacy", "window"]
 
 class DiarizationPipeline:
     """Main Diarization Orchestration"""
 
-    def __init__(self, filename: str, limit: int = None, stop_after: str = None):
+    def __init__(self, filename: str, limit: int = None, stop_after: str = None,
+                 engine: str = "legacy", batch: bool = False, verify: bool = False):
         self.filename = filename
         self.limit = limit
         self.stop_after = stop_after
+        self.engine = engine
+        self.batch = batch        # window engine: use the Gemini Batch API (half price)
+        self.verify = verify      # window engine: also run the low-confidence verifier
         self.file = f"data/input/{self.filename}.csv"
         db_name = f"{self.filename}_limit_{limit}.db" if limit else f"{self.filename}.db"
         self.db = DatabaseManager(db_name)
@@ -38,7 +45,7 @@ class DiarizationPipeline:
         # Cost tracking across all LLM stages
         self.total_input_tokens = 0
         self.total_output_tokens = 0
-        self.stage_costs = {}  # {stage_name: (in_tokens, out_tokens)}
+        self.stage_costs = {}  # {stage_name: (in_tokens, out_tokens, cost_usd)}
 
     def _should_stop(self, step: str) -> bool:
         if self.stop_after and self.stop_after == step:
@@ -50,12 +57,19 @@ class DiarizationPipeline:
         """Extract token counts from an agent and accumulate into pipeline totals."""
         in_tokens = getattr(agent, 'total_input_tokens', 0)
         out_tokens = getattr(agent, 'total_output_tokens', 0)
+        if hasattr(agent, "cost"):
+            cost = agent.cost()       # agents that know their own pricing (batch discount)
+        else:
+            cost = cost_usd(os.getenv("GEMINI_MODEL"), {"input": in_tokens, "output": out_tokens})
         self.total_input_tokens += in_tokens
         self.total_output_tokens += out_tokens
-        self.stage_costs[stage_name] = (in_tokens, out_tokens)
+        prev = self.stage_costs.get(stage_name, (0, 0, 0.0))
+        self.stage_costs[stage_name] = (prev[0] + in_tokens, prev[1] + out_tokens, prev[2] + cost)
 
     def run(self):
         """Execute Diarization Pipeline"""
+        if self.engine == "window":
+            return self.run_window()
 
         try:
             logger.info("=" * 60)
@@ -194,6 +208,70 @@ class DiarizationPipeline:
             logger.error(f"Diarization Pipeline failed: {e}", exc_info=True)
             raise
 
+    def run_window(self):
+        """Window engine: group -> punctuation only where missing -> one diarization call per
+        programme chunk (speakers, turns, content labels) -> stitch -> export."""
+        try:
+            logger.info("=" * 60)
+            logger.info(f"DIARIZATION PIPELINE START (window engine, "
+                        f"{'batch' if self.batch else 'realtime'})")
+            logger.info("=" * 60)
+
+            print("\n[STEP 1] Data Ingestion")
+            raw_input = self._ingest_csv()
+
+            print("\n[STEP 2] Grouping of Transcripts")
+            self._group(raw_input)
+            if self._should_stop("group"):
+                return
+
+            print("\n[STEP 3] Punctuation (only groups that arrived unpunctuated)")
+            self._punctuation_gate()
+            if self._should_stop("punctuation"):
+                return
+
+            print("\n[STEP 4] Window Diarization")
+            agent = WindowDiarizationAgent(self.db, batch=self.batch)
+            agent.diarize()
+            self._accumulate_costs("window_diarization", agent)
+            if self._should_stop("attribution"):
+                return
+
+            if self.verify:
+                print("\n[STEP 5] Verification/Correction")
+                rows = self.db.get_low_confidence_dialogues(VERIFICATION_CONFIDENCE_THRESHOLD)
+                if rows:
+                    self._verify(rows)
+
+            print("\n[STEP 6] Cross-Group Boundary Stitching")
+            self._stitch_boundaries()
+
+            print("\n[STEP 7] Exporting dialogues to Excel")
+            self._export()
+            self._log_pipeline_cost_summary()
+        except Exception as e:
+            logger.error(f"Diarization Pipeline failed: {e}", exc_info=True)
+            raise
+
+    def _punctuation_gate(self):
+        """Mark groups that arrived punctuated as PUNCTUATED (no LLM); send the rest, and
+        earlier failures, to the punctuation agent."""
+        pending = self.db.get_row_by_status(RowStatus.PENDING, "grouped")
+        to_punctuate = []
+        for row in pending:
+            if needs_punctuation(row.get("plain_text") or ""):
+                to_punctuate.append(row)
+            else:
+                self.db.update_punctuated(row["group_id"], row["plain_text"],
+                                          source=PunctuationSource.SOURCE)
+                self.db.update_status("grouped", row["group_id"], RowStatus.PUNCTUATED)
+        already = len(pending) - len(to_punctuate)
+        to_punctuate += self.db.get_row_by_status(RowStatus.FAILED_P, "grouped")
+        logger.info(f"Punctuation gate: {already} group(s) already punctuated, "
+                    f"{len(to_punctuate)} sent to the LLM")
+        if to_punctuate:
+            self._punctuate(to_punctuate)
+
     def _ingest_csv(self):
         """Load Raw Critical Mention Extract"""
         df = CSVLoader.load(self.file)
@@ -326,25 +404,28 @@ class DiarizationPipeline:
         out_path = f"data/output/{self.filename}{suffix}_dialogues.xlsx"
 
         df = pd.DataFrame(rows)
-        df.to_excel(out_path, index=False)
-        logger.info(f"Exported {len(df)} window(s) to {out_path}")
+        turns = pd.DataFrame(self.db.get_dialogues_export())
+        with pd.ExcelWriter(out_path) as writer:
+            df.to_excel(writer, sheet_name="windows", index=False)
+            turns.to_excel(writer, sheet_name="turns", index=False)
+        long_cells = int((df[["stitched_dialogue", "diarized_dialogue"]].fillna("")
+                          .apply(lambda c: c.str.len()).max(axis=1) > 32767).sum())
+        if long_cells:
+            logger.warning(f"{long_cells} window(s) exceed Excel's 32,767-character cell limit; "
+                           f"Excel will cut them off. Use the 'turns' sheet for full text.")
+        logger.info(f"Exported {len(df)} window(s) and {len(turns)} turn(s) to {out_path}")
         print(f"  Saved: {out_path}")
 
     def _log_pipeline_cost_summary(self):
         """Print a complete cost breakdown for the entire pipeline run."""
-        total_input_cost = self.total_input_tokens / 1_000_000 * GEMINI_INPUT_COST_PER_1M
-        total_output_cost = self.total_output_tokens / 1_000_000 * GEMINI_OUTPUT_COST_PER_1M
-        total_cost = total_input_cost + total_output_cost
+        total_cost = sum(c for _, _, c in self.stage_costs.values())
 
         logger.info("")
         logger.info("=" * 60)
         logger.info("PIPELINE COST BREAKDOWN (ALL STAGES)")
         logger.info("=" * 60)
 
-        for stage_name, (in_tokens, out_tokens) in sorted(self.stage_costs.items()):
-            stage_in_cost = in_tokens / 1_000_000 * GEMINI_INPUT_COST_PER_1M
-            stage_out_cost = out_tokens / 1_000_000 * GEMINI_OUTPUT_COST_PER_1M
-            stage_total = stage_in_cost + stage_out_cost
+        for stage_name, (in_tokens, out_tokens, stage_total) in sorted(self.stage_costs.items()):
             logger.info(f"{stage_name.upper()}:")
             logger.info(f"  Input tokens:  {in_tokens:,}")
             logger.info(f"  Output tokens: {out_tokens:,}")
@@ -354,7 +435,5 @@ class DiarizationPipeline:
         logger.info("TOTALS:")
         logger.info(f"  Total input tokens:  {self.total_input_tokens:,}")
         logger.info(f"  Total output tokens: {self.total_output_tokens:,}")
-        logger.info(f"  Input cost:          ${total_input_cost:.6f}")
-        logger.info(f"  Output cost:         ${total_output_cost:.6f}")
         logger.info(f"  TOTAL COST:          ${total_cost:.6f}")
         logger.info("=" * 60)
