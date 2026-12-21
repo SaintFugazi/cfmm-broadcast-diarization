@@ -1,11 +1,11 @@
 import os
 import asyncio
 
-from google import genai
 
 from utils.progress import gather_with_progress
 from utils.rate_limit import AsyncRateLimiter, async_call_with_retry, close_async_client
 
+from utils.gemini_client import make_client
 from utils.logger import get_logger
 from config.constants import RowStatus
 from config.constants import (
@@ -39,7 +39,7 @@ class TokenCounter:
         self.db = db_manager
         self.df = df
 
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        self.client = make_client()
         self.model = os.getenv("GEMINI_MODEL")
 
         self.semaphore = asyncio.Semaphore(COUNT_CONCURRENCY)

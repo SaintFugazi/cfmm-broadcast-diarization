@@ -109,8 +109,8 @@ def _load_sample():
 # models / run
 # --------------------------------------------------------------------------------------- #
 def cmd_models(_args):
-    from google import genai
-    client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+    from utils.gemini_client import make_client
+    client = make_client()
     for m in client.models.list():
         name = m.name.replace("models/", "")
         if "gemini" in name and "generateContent" in (m.supported_actions or []):
@@ -118,14 +118,14 @@ def cmd_models(_args):
 
 
 def cmd_run(args):
-    from google import genai
+    from utils.gemini_client import make_client
     from pipeline.window_diarize import ModelSettings, call_chunk, interpret, load_window_prompt, \
         split_chunk
 
     sample = _load_sample()
     settings = ModelSettings(args.model, args.thinking, temperature=args.temperature)
     system_prompt, user_template = load_window_prompt()
-    client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+    client = make_client()
     results, usage = {}, {}
 
     async def one(chunk, limiter, sem):

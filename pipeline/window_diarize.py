@@ -18,7 +18,6 @@ import asyncio
 import json
 import os
 
-from google import genai
 
 from config.constants import (
     BlockStatus,
@@ -37,6 +36,7 @@ from pipeline.windowing import build_chunks, make_chunk, render_transcript, turn
     validate_turns
 from utils.gemini_calls import add_usage, clear_batch, cost_usd, rest_request, run_batch, \
     sdk_config, sdk_usage
+from utils.gemini_client import make_client
 from utils.logger import get_logger
 from utils.progress import gather_with_progress
 from utils.prompt_loader import load_prompt
@@ -162,7 +162,7 @@ class WindowDiarizationAgent:
         self.batch = batch
         self.settings = settings or ModelSettings()
         self.state_path = state_path or f"{db_manager.db_path}.batch.json"
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        self.client = make_client()
         self.system_prompt, self.user_template = load_window_prompt()
 
         self.usage = {}           # realtime usage (full price)

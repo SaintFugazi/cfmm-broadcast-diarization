@@ -4,7 +4,6 @@ import json
 import asyncio
 from collections import defaultdict
 
-from google import genai
 from google.genai import types
 
 from utils.progress import gather_with_progress
@@ -17,6 +16,7 @@ from utils.rate_limit import (
     SafetyBlockedError,
 )
 
+from utils.gemini_client import make_client
 from utils.logger import get_logger
 from utils.speaker_labels import is_generic
 from utils.prompt_loader import load_prompt
@@ -54,7 +54,7 @@ class VerificationAgent:
         self.db = db_manager
         self.rows = rows
 
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        self.client = make_client()
         self.model = os.getenv("GEMINI_MODEL")
 
         prompt = load_prompt(PROMPT_PATH)
