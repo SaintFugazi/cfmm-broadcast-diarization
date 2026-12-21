@@ -171,6 +171,26 @@ class RestShapesTest(unittest.TestCase):
 
 
 
+class BakeoffRechunkTest(unittest.TestCase):
+    def test_sub_chunks_merge_back_and_stitch_same_speaker_joins(self):
+        from eval.bakeoff import _merge_parts, rechunk
+        groups = [group(f"g{i}", f"07:{i * 5:02d}:00", f"A{i}. B{i}.", end=f"07:{i * 5 + 4:02d}:00")
+                  for i in range(4)]
+        chunk = build_chunks(groups, max_minutes=30)[0]
+        chunk["context"] = "lead-in"
+        subs = rechunk(chunk, 10)
+        self.assertEqual([len(s["groups"]) for s in subs], [2, 2])
+        self.assertEqual(subs[0]["context"], "lead-in")
+        self.assertEqual(subs[1]["context"], "A1. B1.")
+        turn = lambda a, b, spk: {"start": a, "end": b, "speaker": spk, "content": "news"}
+        parts = [(subs[0], "ok", {"repairs": 0, "turns": [turn(1, 3, "X"), turn(4, 4, "Y")]}),
+                 (subs[1], "ok", {"repairs": 0, "turns": [turn(1, 2, "y"), turn(3, 4, "Z")]})]
+        units = _merge_parts(chunk, parts)["units"]
+        # Y continues across the join (case-insensitive), so units 4-6 are one turn.
+        self.assertEqual([(u["speaker"], u["start"]) for u in units],
+                         [("X", 1), ("X", 1), ("X", 1), ("Y", 4), ("y", 4), ("y", 4), ("Z", 7), ("Z", 7)])
+
+
 class BakeoffLegacyAlignmentTest(unittest.TestCase):
     def test_runs_of_dropped_units_and_turn_starts(self):
         from eval.bakeoff import _units_from_speakers

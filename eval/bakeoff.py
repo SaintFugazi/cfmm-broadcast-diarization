@@ -162,18 +162,23 @@ def cmd_run(args):
 
     async def main():
         limiter, sem = AsyncRateLimiter(GEMINI_RPM_LIMIT), asyncio.Semaphore(args.concurrency)
-        out = await asyncio.gather(*(one(c, limiter, sem) for c in sample["chunks"]))
+        # One list of sub-chunk results per sample chunk (a single chunk unless --max_minutes).
+        async def per_chunk(c):
+            subs = rechunk(c, args.max_minutes) if args.max_minutes else [c]
+            return await asyncio.gather(*(one(s, limiter, sem) for s in subs))
+        out = await asyncio.gather(*(per_chunk(c) for c in sample["chunks"]))
         await client.aio.aclose()
         return out
 
     for chunk, parts in zip(sample["chunks"], asyncio.run(main())):
-        results[chunk["chunk_id"]] = _merge_parts(chunk, parts)
+        results[chunk["chunk_id"]] = _merge_parts(chunk, [p for group in parts for p in group])
 
     if previous:
         add_usage(usage, previous["usage"])
         results = {**previous["results"], **results}
     run = {"name": args.name, "model": settings.model, "thinking": settings.thinking_level,
-           "temperature": settings.temperature, "usage": usage, "results": results}
+           "temperature": settings.temperature, "max_minutes": args.max_minutes or None,
+           "usage": usage, "results": results}
     with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f, ensure_ascii=False, indent=1)
     statuses = Counter(r["status"] for r in results.values())
@@ -205,8 +210,27 @@ def _merge_parts(chunk, parts):
             status = "error"
     if blocked_groups == len(chunk["groups"]):
         status = "blocked"
+    # Like the pipeline's boundary stitching: a turn that runs across the join of two
+    # sub-chunks with the same speaker on both sides is one turn, not two.
+    for sub, _, _ in parts[1:]:
+        i = offset_by_group.get(sub["groups"][0]["group_id"], 0)
+        if 0 < i < len(units) and units[i] and units[i - 1] and \
+                units[i]["speaker"].strip().lower() == units[i - 1]["speaker"].strip().lower():
+            old, new = units[i]["start"], units[i - 1]["start"]
+            j = i
+            while j < len(units) and units[j] and units[j]["start"] == old:
+                units[j]["start"] = new
+                j += 1
     return {"status": status, "repairs": repairs, "blocked_groups": blocked_groups,
             "units": units, "errors": [p for _, st, p in parts if st == "error"]}
+
+
+def rechunk(chunk, max_minutes):
+    """Split a sample chunk into production-style chunks of at most `max_minutes`; the
+    first keeps the chunk's own lead-in, the others get the preceding groups as context."""
+    subs = build_chunks(chunk["groups"], max_minutes=max_minutes)
+    subs[0]["context"] = chunk["context"]
+    return subs
 
 
 # --------------------------------------------------------------------------------------- #
@@ -371,7 +395,8 @@ def cmd_score(args):
             cost = args.legacy_cost
         rows.append({
             "run": run["name"] + (" (reference)" if run is ref else ""),
-            "model": run["model"] + (f" / {run.get('thinking')}" if run.get("thinking") else ""),
+            "model": run["model"] + (f" / {run.get('thinking')}" if run.get("thinking") else "")
+                     + (f" / {run['max_minutes']}min" if run.get("max_minutes") else ""),
             "turn_f1": (round(2 * p * r / (p + r), 3) if p + r else 0.0) if tot["units"] else None,
             "turn_f1_pm1": (round(2 * p1 * r1 / (p1 + r1), 3) if p1 + r1 else 0.0) if tot["units"] else None,
             "who_is_who": round(tot["who"] / tot["units"], 3) if tot["units"] else None,
@@ -438,6 +463,9 @@ def main():
     r.add_argument("--temperature", type=float, default=None)
     r.add_argument("--concurrency", type=int, default=5)
     r.add_argument("--limit", type=int, default=0, help="only the first N chunks (smoke test)")
+    r.add_argument("--max_minutes", type=int, default=0,
+                   help="re-cut each sample chunk into chunks of at most N minutes "
+                        "(scored against the same reference)")
     r.add_argument("--max_output", type=int, default=0,
                    help="output token cap incl. thinking (default WINDOW_MAX_OUTPUT_TOKENS)")
     r.add_argument("--retry_failed", action="store_true",
