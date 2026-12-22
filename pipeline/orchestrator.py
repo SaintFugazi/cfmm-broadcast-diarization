@@ -24,7 +24,6 @@ from config.constants import (
     RowStatus,
     COUNT_OVER,
     GROUP_MAX_MINUTES,
-    PunctuationSource,
     VERIFICATION_CONFIDENCE_THRESHOLD,
     WINDOW_MAX_MINUTES,
     WINDOW_CONTEXT_MINUTES,
