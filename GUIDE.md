@@ -333,7 +333,7 @@ You'll see progress bars for each step. At the end, it prints a cost summary and
 
 The pipeline pays Gemini per use. As a rough guide from a December 2026 test: **one hour of broadcast costs about $0.07**. A full day of all 13 channels is about 4,000 rows (about 67 hours of broadcast), so roughly **$4.60**. The exact cost is printed at the end of every run.
 
-For big jobs such as a whole month, add `--batch`. Google then processes everything as one job at **half price** (about $2.30 a day, or $67 a month), but results can take from minutes to a few hours. If you close the window while it waits, run the same command again and it picks up the same job without paying twice:
+For big jobs such as a whole month, add `--batch`. Google then processes everything as one job at **half price** (about $2.30 a day, or $67 a month), but results can take from minutes to a few hours. If you close the window while it waits, run the same command again and it picks up the same job without paying twice. If Google reports that the whole job failed, the run stops with a message instead of redoing everything at full price; run the same command again to send a new job:
 
 ```powershell
 python main.py --filename critical_mention_2026-12 --batch

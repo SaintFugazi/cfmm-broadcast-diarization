@@ -106,6 +106,24 @@ class ResultsDbTest(unittest.TestCase):
             c.execute("INSERT INTO turns SELECT * FROM a.turns")
             self.assertEqual(c.execute("SELECT count(*) FROM turns").fetchone(), (5,))
 
+    def test_empty_group_has_no_turns_and_ends_the_window(self):
+        # A group with no text between two with turns: it is left out, and the silence
+        # splits the window just as any other gap does.
+        db = DatabaseManager(os.path.join(self.tmp, "work3.db"))
+        db.insert_grouped([_group("g0", "07:00:00", "07:04:00"),
+                           dict(_group("g1", "07:05:00", "07:09:00"), plain_text="  "),
+                           _group("g2", "07:10:00", "07:14:00")])
+        db.insert_dialogues([_turn("d0", "g0", "07:00:00", 0, "Ali", "Good morning."),
+                             _turn("d1", "g2", "07:10:00", 0, "Ali", "Welcome back.")])
+        db.set_status_many(["g0", "g2"], RowStatus.ATTRIBUTED)
+        db.set_status_many(["g1"], RowStatus.EMPTY)
+        db.build_final_table()
+        stats = write_results_db(db.db_path, self.out)
+        self.assertEqual((stats["windows"], stats["turns"]), (2, 2))
+        self.assertEqual(self._q("SELECT start_time, end_time, n_turns FROM windows ORDER BY 1"),
+                         [("07:00:00", "07:04:00", 1), ("07:10:00", "07:14:00", 1)])
+        self.assertEqual(self._q("SELECT count(*) FROM turns WHERE group_id = 'g1'"), [(0,)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,11 @@ def clean_text(text: str) -> str:
     return _WS.sub(" ", _CHEVRONS.sub(" ", text or "")).strip()
 
 
+def is_blank(text: str) -> bool:
+    """True if a group has nothing to diarize (no text, or only spaces and '>>' markers)."""
+    return not clean_text(text)
+
+
 # --------------------------------------------------------------------------------------- #
 # Programme chunks
 # --------------------------------------------------------------------------------------- #

@@ -17,6 +17,9 @@ class RowStatus:
     FAILED_R = 'FAILED RELEVANCE'
     FAILED_S = 'FAILED SEGMENTATION'
     FAILED_A = 'FAILED ATTRIBUTION'
+    # Window engine: the group has no text (Critical Mention returned blank minutes). Terminal:
+    # no model call, no turns, not a failure, and reruns leave it alone.
+    EMPTY = 'EMPTY'
 
     # --- Retired (kept for back-compat with older databases) ---
     NAMED = 'NAMED'                       # was: name-extraction stage (removed)

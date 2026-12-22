@@ -32,8 +32,8 @@ from config.constants import (
     WINDOW_TEMPERATURE,
     WINDOW_THINKING_LEVEL,
 )
-from pipeline.windowing import build_chunks, make_chunk, render_transcript, turns_to_dialogues, \
-    validate_turns
+from pipeline.windowing import build_chunks, is_blank, make_chunk, render_transcript, \
+    turns_to_dialogues, validate_turns
 from utils.gemini_calls import add_usage, clear_batch, cost_usd, rest_request, run_batch, \
     sdk_config, sdk_usage
 from utils.gemini_client import make_client
@@ -46,6 +46,10 @@ from utils.rate_limit import (AsyncRateLimiter, MaxTokensError, SafetyBlockedErr
 logger = get_logger(__name__)
 
 PROMPT_PATH = "prompts/window_diarization_prompt.yaml"
+
+# Batch mode: chunks stored per transaction. One commit per chunk took half an hour for a
+# month; one commit for everything would lose it all if the run stopped near the end.
+PERSIST_EVERY = 500
 
 # REST-style schema (works for the SDK via types.Schema.model_validate and for batch JSONL).
 RESPONSE_SCHEMA = {
@@ -169,6 +173,7 @@ class WindowDiarizationAgent:
         self.batch_usage = {}     # batch usage (discounted)
         self.chunks_done = 0
         self.chunks_failed = 0
+        self.groups_empty = 0
         self.groups_blocked = 0
         self.repairs = 0
         self.turns_total = 0
@@ -189,8 +194,15 @@ class WindowDiarizationAgent:
     # ------------------------------------------------------------------ #
     def diarize(self) -> None:
         groups = self.db.get_groups_for_windows()
-        pending = [g["group_id"] for g in groups
-                   if g["status"] in (RowStatus.PUNCTUATED, RowStatus.FAILED_A)]
+        waiting = [g for g in groups if g["status"] in (RowStatus.PUNCTUATED, RowStatus.FAILED_A)]
+        # Groups with no text have nothing to diarize: the model can only answer with no
+        # turns, which used to count as a failure and be sent again on every rerun.
+        empty = [g["group_id"] for g in waiting if is_blank(g.get("plain_text"))]
+        if empty:
+            self.db.set_status_many(empty, RowStatus.EMPTY)
+            self.groups_empty = len(empty)
+            logger.info(f"{len(empty)} group(s) have no text: marked {RowStatus.EMPTY}, not sent")
+        pending = [g["group_id"] for g in waiting if g["group_id"] not in set(empty)]
         if not pending:
             logger.info("No groups waiting for window diarization. Skipping.")
             return
@@ -217,14 +229,29 @@ class WindowDiarizationAgent:
             temperature=self.settings.temperature,
             max_output_tokens=self.settings.max_output_tokens)) for c in chunks]
         results = run_batch(self.client, self.settings.model, requests, self.state_path, logger)
+        if not results:
+            # The job failed, expired or was cancelled (run_batch logged why). Sending every
+            # chunk to realtime instead would quietly double the bill, so stop here.
+            raise RuntimeError(
+                "The batch job returned no results. Run the same command again to submit a "
+                "new job, or drop --batch to pay the realtime price.")
 
-        retry = []
+        retry, ready = [], []
+
+        def store():
+            self.db.replace_dialogues_many(ready, status=RowStatus.ATTRIBUTED, block_status=None)
+            ready.clear()
+
         for c in chunks:
             status, payload, usage = results.get(c["chunk_id"], ("error", "missing", {}))
             add_usage(self.batch_usage, usage)
             if status == "ok":
                 try:
-                    self._persist(c, *interpret(c, payload))
+                    turns, repairs = interpret(c, payload)
+                    ready.append((self._group_ids(c), turns_to_dialogues(c, turns)))
+                    self._count_done(c, turns, repairs)
+                    if len(ready) >= PERSIST_EVERY:
+                        store()
                     continue
                 except ValueError as e:
                     logger.warning(f"chunk {c['chunk_id']}: {e}; retrying in realtime")
@@ -232,6 +259,9 @@ class WindowDiarizationAgent:
                 retry.extend(split_chunk(c, len(c["groups"])))
                 continue
             retry.append(c)
+        store()
+        # Only now is every result in the database. Until here the downloaded results stay
+        # on disk, and a rerun reads them again for the chunks still waiting.
         clear_batch(self.state_path)
         if retry:
             logger.info(f"{len(retry)} chunk(s) go to realtime after the batch job")
@@ -286,6 +316,9 @@ class WindowDiarizationAgent:
         rows = turns_to_dialogues(chunk, turns)
         self.db.replace_dialogues(self._group_ids(chunk), rows, status=RowStatus.ATTRIBUTED,
                                   block_status=None)
+        self._count_done(chunk, turns, repairs)
+
+    def _count_done(self, chunk: dict, turns: list, repairs: int) -> None:
         self.chunks_done += 1
         self.repairs += repairs
         self.turns_total += len(turns)
@@ -321,6 +354,7 @@ class WindowDiarizationAgent:
         logger.info(f"  diarized:            {self.chunks_done}")
         logger.info(f"  failed:              {self.chunks_failed} (rerun to retry)")
         logger.info(f"Groups safety-blocked: {self.groups_blocked} (UNKNOWN turn)")
+        logger.info(f"Groups with no text:   {self.groups_empty} (skipped)")
         logger.info(f"Range repairs:         {self.repairs}")
         logger.info(f"Speaker turns:         {self.turns_total}")
         for label, usage in (("realtime", self.usage), ("batch", self.batch_usage)):

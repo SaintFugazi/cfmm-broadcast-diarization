@@ -304,6 +304,365 @@ class AgentTest(unittest.TestCase):
         self.assertIn("**Speaker ( Voiceover )** [advert] : Welcome.", window["diarized_dialogue"])
         self.assertIn("news", window["content_mix"])
 
+    def test_group_with_no_text_is_skipped_not_failed(self):
+        self.db.insert_grouped([group("e0", "07:15:00", "   ", end="07:19:00"),
+                                group("e1", "07:20:00", " >> ", end="07:24:00")])
+        self.db.update_status("grouped", "e0", RowStatus.PUNCTUATED)
+        self.db.update_status("grouped", "e1", RowStatus.FAILED_A)   # failed on an older run
+        agent = self._run()
+        self.assertEqual(agent.client.aio.models.calls, 4)           # as without the empty groups
+        self.assertEqual((agent.groups_empty, agent.chunks_failed), (2, 0))
+        statuses = {g["group_id"]: g["status"] for g in self.db.get_groups_for_windows()}
+        self.assertEqual((statuses["e0"], statuses["e1"]), (RowStatus.EMPTY, RowStatus.EMPTY))
+        # A rerun has nothing left to do: no call, no retry of the empty groups.
+        again = self._run()
+        self.assertEqual(again.client.aio.models.calls, 0)
+        # They have no turns, and the export is built without them.
+        self.db.build_final_table()
+        (window,) = self.db.get_final_export()
+        self.assertEqual(window["broadcast_time"], "07:00:00 - 07:14:00")
+        self.assertEqual({r["Broadcast Time"] for r in self.db.get_dialogues_export()},
+                         {"07:00:00", "07:05:00", "07:10:00"})
+
+
+# ------------------------------------------------------------------------------------------ #
+# Batch mode with a fake Batch API
+# ------------------------------------------------------------------------------------------ #
+class _FakeBatchClient(_FakeClient):
+    """A Batch API that answers every request with one turn per unit, or a job that fails."""
+
+    def __init__(self, state="JOB_STATE_SUCCEEDED"):
+        super().__init__()
+        self.state = state
+        self.jobs_created = 0
+        self.requests = []
+        self.files = SimpleNamespace(upload=self._upload, download=self._download)
+        self.batches = SimpleNamespace(create=self._create, get=lambda name: self._job())
+
+    def _job(self):
+        return SimpleNamespace(name="batches/1", state=SimpleNamespace(name=self.state),
+                               dest=SimpleNamespace(file_name="files/out"), error="quota")
+
+    def _upload(self, file, config):
+        with open(file, encoding="utf-8") as f:
+            self.requests = [json.loads(line) for line in f]
+        return SimpleNamespace(name="files/in")
+
+    def _create(self, model, src, config):
+        self.jobs_created += 1
+        return self._job()
+
+    def _download(self, file):
+        lines = []
+        for item in self.requests:
+            text = item["request"]["contents"][0]["parts"][0]["text"].split("--- TRANSCRIPT", 1)[1]
+            n = sum(1 for line in text.splitlines() if line.startswith("["))
+            body = json.dumps({
+                "speakers": [{"id": 1, "name": "Presenter", "speaker_type": "live"}],
+                "turns": [{"start": i, "end": i, "speaker_id": 1, "confidence": 0.9,
+                           "content": "news"} for i in range(1, n + 1)]})
+            lines.append(json.dumps({"key": item["key"], "response": {
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": body}]}}],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 10}}}))
+        return "\n".join(lines).encode("utf-8")
+
+
+class _CountingDb:
+    """Counts the connections (one commit each, at most) a piece of work opens."""
+
+    def __init__(self, db):
+        from contextlib import contextmanager
+        self.opened = 0
+        real = db.get_connection
+
+        @contextmanager
+        def counted():
+            self.opened += 1
+            with real() as conn:
+                yield conn
+        self._db, self._real = db, real
+        db.get_connection = counted
+
+    def restore(self):
+        self._db.get_connection = self._real
+
+
+class BatchAgentTest(unittest.TestCase):
+    N = 7
+
+    def setUp(self):
+        from utils.db_manager import DatabaseManager
+        self.tmp = tempfile.mkdtemp()
+        self.db = DatabaseManager(os.path.join(self.tmp, "t.db"))
+        rows = [group(f"g{i}", f"07:{i * 5:02d}:00", f"Hello {i}. Goodbye {i}.",
+                      end=f"07:{i * 5 + 4:02d}:00") for i in range(self.N)]
+        self.db.insert_grouped(rows)
+        self.db.set_status_many([r["group_id"] for r in rows], RowStatus.PUNCTUATED)
+        os.environ.setdefault("GOOGLE_API_KEY", "offline-test")
+        self.state = self.db.db_path + ".batch.json"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _agent(self, client):
+        from pipeline.window_diarize import ModelSettings, WindowDiarizationAgent
+        agent = WindowDiarizationAgent(self.db, batch=True,
+                                       settings=ModelSettings("gemini-3.1-flash-lite", ""))
+        agent.client = client
+        return agent
+
+    def _statuses(self):
+        return [g["status"] for g in self.db.get_groups_for_windows()]
+
+    def test_results_are_stored_in_few_transactions(self):
+        client = _FakeBatchClient()
+        agent = self._agent(client)
+        counter = _CountingDb(self.db)
+        try:
+            agent.diarize()
+        finally:
+            counter.restore()
+        self.assertEqual(self._statuses(), [RowStatus.ATTRIBUTED] * self.N)
+        self.assertEqual(len(self.db.get_dialogues_export()), 2 * self.N)
+        self.assertEqual((agent.chunks_done, agent.turns_total), (self.N, 2 * self.N))
+        self.assertEqual(client.aio.models.calls, 0)                 # nothing went to realtime
+        # One read of the groups and one write for all seven chunks, not one write each.
+        self.assertEqual(counter.opened, 2)
+        self.assertFalse(os.path.exists(self.state))
+        self.assertFalse(os.path.exists(self.state + ".results.jsonl"))
+
+    def test_stop_while_storing_then_rerun_uses_the_same_results(self):
+        import pipeline.window_diarize as wd
+        from unittest import mock
+        client = _FakeBatchClient()
+        real = self.db.replace_dialogues_many
+        calls = []
+
+        def stop_on_third(items, **kw):
+            calls.append(len(items))
+            if len(calls) == 3:
+                raise KeyboardInterrupt()
+            return real(items, **kw)
+
+        with mock.patch.object(wd, "PERSIST_EVERY", 2), \
+                mock.patch.object(self.db, "replace_dialogues_many", stop_on_third):
+            with self.assertRaises(KeyboardInterrupt):
+                self._agent(client).diarize()
+        # Two transactions of two chunks were kept; the other three groups still wait.
+        self.assertEqual(self._statuses().count(RowStatus.ATTRIBUTED), 4)
+        self.assertEqual(len(self.db.get_dialogues_export()), 8)
+        self.assertTrue(os.path.exists(self.state + ".results.jsonl"))
+
+        agent = self._agent(client)
+        agent.diarize()
+        self.assertEqual(client.jobs_created, 1)                     # no second job, no second bill
+        self.assertEqual(client.aio.models.calls, 0)
+        self.assertEqual(agent.chunks_done, 3)
+        self.assertEqual(self._statuses(), [RowStatus.ATTRIBUTED] * self.N)
+        export = self.db.get_dialogues_export()
+        self.assertEqual(len(export), 2 * self.N)
+        self.assertEqual(len({(r["Broadcast Time"], r["Dialogue"]) for r in export}), 2 * self.N)
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_failed_job_stops_instead_of_paying_realtime(self):
+        client = _FakeBatchClient(state="JOB_STATE_FAILED")
+        with self.assertRaises(RuntimeError):
+            self._agent(client).diarize()
+        self.assertEqual(client.aio.models.calls, 0)
+        self.assertEqual(self._statuses(), [RowStatus.PUNCTUATED] * self.N)
+        self.assertFalse(os.path.exists(self.state))                 # the next run resubmits
+
+    def test_new_groups_get_a_new_job_not_stale_results(self):
+        from utils.gemini_calls import run_batch
+        import logging
+        client = _FakeBatchClient()
+        req = lambda k: (k, {"contents": [{"parts": [{"text": "--- TRANSCRIPT\n[1] x"}]}]})
+        run_batch(client, "m", [req("a"), req("b")], self.state, logging.getLogger("t"))
+        self.assertEqual(client.jobs_created, 1)
+        run_batch(client, "m", [req("b")], self.state, logging.getLogger("t"))          # subset
+        self.assertEqual(client.jobs_created, 1)
+        got = run_batch(client, "m", [req("b"), req("c")], self.state, logging.getLogger("t"))
+        self.assertEqual(client.jobs_created, 2)
+        self.assertEqual(set(got), {"b", "c"})
+
+
+# ------------------------------------------------------------------------------------------ #
+# Orchestrator steps that only write locally: punctuation gate, boundary stitching
+# ------------------------------------------------------------------------------------------ #
+def _pipeline(db):
+    """A DiarizationPipeline around `db` without reading a CSV."""
+    from pipeline.orchestrator import DiarizationPipeline
+    p = object.__new__(DiarizationPipeline)
+    p.db = db
+    p.sent_to_llm = []
+    p._punctuate = lambda rows: p.sent_to_llm.extend(r["group_id"] for r in rows)
+    return p
+
+
+class PunctuationGateDbTest(unittest.TestCase):
+    def setUp(self):
+        from utils.db_manager import DatabaseManager
+        self.tmp = tempfile.mkdtemp()
+        self.db = DatabaseManager(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _rows(self):
+        with self.db.get_connection() as conn:
+            return {r["group_id"]: dict(r) for r in conn.execute("SELECT * FROM grouped")}
+
+    def test_gate_sorts_groups_without_a_model_call(self):
+        self.db.insert_grouped([group("ok", "07:00:00", PUNCTUATED),
+                                group("raw", "07:05:00", UNPUNCTUATED),
+                                group("blank", "07:10:00", ""),
+                                group("spaces", "07:15:00", "  \n "),
+                                group("old", "07:20:00", UNPUNCTUATED)])
+        self.db.update_status("grouped", "old", RowStatus.FAILED_P)
+        p = _pipeline(self.db)
+        p._punctuation_gate()
+        rows = self._rows()
+        self.assertEqual({k: v["status"] for k, v in rows.items()},
+                         {"ok": RowStatus.PUNCTUATED, "raw": RowStatus.PENDING,
+                          "blank": RowStatus.EMPTY, "spaces": RowStatus.EMPTY,
+                          "old": RowStatus.FAILED_P})
+        self.assertEqual((rows["ok"]["plain_text"], rows["ok"]["punctuation_source"]),
+                         (PUNCTUATED, "source"))
+        self.assertIsNone(rows["blank"]["punctuation_source"])
+        self.assertEqual(p.sent_to_llm, ["raw", "old"])
+        # Empty groups are not looked at again.
+        p.sent_to_llm.clear()
+        self.db.update_status("grouped", "raw", RowStatus.PUNCTUATED)
+        self.db.update_status("grouped", "old", RowStatus.PUNCTUATED)
+        p._punctuation_gate()
+        self.assertEqual(p.sent_to_llm, [])
+        self.assertEqual(self._rows()["blank"]["status"], RowStatus.EMPTY)
+
+    def test_gate_writes_do_not_grow_with_the_number_of_groups(self):
+        self.db.insert_grouped([group(f"g{i}", "07:00:00", PUNCTUATED, channel=f"C{i}")
+                                for i in range(300)])
+        counter = _CountingDb(self.db)
+        try:
+            _pipeline(self.db)._punctuation_gate()
+        finally:
+            counter.restore()
+        self.assertLessEqual(counter.opened, 4)      # was two connections and commits per group
+        self.assertEqual({r["status"] for r in self._rows().values()}, {RowStatus.PUNCTUATED})
+
+    def test_lookup_indexes_exist(self):
+        with self.db.get_connection() as conn:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            plan = " ".join(r[3] for r in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM dialogues WHERE group_id = 'x' "
+                "ORDER BY order_index DESC LIMIT 1"))
+        self.assertLessEqual({"dialogues_group", "grouped_status"}, names)
+        self.assertIn("dialogues_group", plan)
+        self.assertNotIn("TEMP B-TREE", plan)
+
+
+def _d(gid, order, speaker, text, time, content="news"):
+    return {"dialogue_id": f"{gid}-{order}", "group_id": gid, "program_id": "P1",
+            "broadcast_time": time, "dialogue": text, "speaker": speaker, "role": None,
+            "confidence_score": 0.9, "order_index": order, "content": content}
+
+
+class StitchTest(unittest.TestCase):
+    def setUp(self):
+        from utils.db_manager import DatabaseManager
+        self.tmp = tempfile.mkdtemp()
+        self.db = DatabaseManager(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _load(self, times, turns):
+        ids = [f"g{i}" for i in range(len(times))]
+        self.db.insert_grouped([group(g, t, "Some text.", end=t) for g, t in zip(ids, times)])
+        self.db.set_status_many(ids, RowStatus.ATTRIBUTED)
+        self.db.insert_dialogues([_d(*t) for t in turns])
+
+    def _turns(self):
+        return [(r["Broadcast Time"], r["Speaker"], r["Dialogue"])
+                for r in self.db.get_dialogues_export()]
+
+    def test_same_speaker_joins_across_a_group_edge_once(self):
+        self._load(["07:00:00", "07:05:00"],
+                   [("g0", 0, "Ann", "One.", "07:00:00"), ("g0", 1, "Bob", "Two", "07:00:00"),
+                    ("g1", 0, "bob", "three.", "07:05:00"), ("g1", 1, "Bob", "Four.", "07:05:00")])
+        p = _pipeline(self.db)
+        p._stitch_boundaries()
+        want = [("07:00:00", "Ann", "One."), ("07:00:00", "Bob", "Two three."),
+                ("07:05:00", "Bob", "Four.")]
+        self.assertEqual(self._turns(), want)
+        p._stitch_boundaries()                       # a rerun must not pull "Four." across too
+        self.assertEqual(self._turns(), want)
+
+    def test_no_join_across_a_break_or_a_change_of_content(self):
+        self._load(["07:00:00", "13:00:00", "13:05:00"],
+                   [("g0", 0, "Presenter", "Morning.", "07:00:00"),
+                    ("g1", 0, "Presenter", "Afternoon.", "13:00:00"),
+                    ("g2", 0, "Presenter", "Buy now.", "13:05:00", "advert")])
+        _pipeline(self.db)._stitch_boundaries()
+        self.assertEqual(len(self._turns()), 3)
+
+    def test_many_joins_use_one_connection_and_survive_a_stop(self):
+        import pipeline.orchestrator as orch
+        from unittest import mock
+        n = 12
+        times = [f"07:{i * 5:02d}:00" for i in range(n)]
+        turns = []
+        for i, t in enumerate(times):                # X ends each group and starts the next
+            turns += [(f"g{i}", 0, "X", f"a{i}", t), (f"g{i}", 1, f"S{i}", f"b{i}", t),
+                      (f"g{i}", 2, "X", f"c{i}", t)]
+        self._load(times, turns)
+
+        # Stop after the 5th merge: the 4 committed ones stay, the 5th is rolled back whole.
+        real = self.db.merge_boundary_dialogues
+        seen = []
+
+        def stop_on_fifth(*a, **kw):
+            real(*a, **kw)
+            seen.append(1)
+            if len(seen) == 5:
+                raise KeyboardInterrupt()
+
+        with mock.patch.object(orch, "STITCH_COMMIT_EVERY", 2), \
+                mock.patch.object(self.db, "merge_boundary_dialogues", stop_on_fifth):
+            with self.assertRaises(KeyboardInterrupt):
+                _pipeline(self.db)._stitch_boundaries()
+        self.assertEqual(len(self._turns()), 3 * n - 4)
+
+        counter = _CountingDb(self.db)
+        try:
+            _pipeline(self.db)._stitch_boundaries()
+        finally:
+            counter.restore()
+        self.assertEqual(counter.opened, 2)          # the group list, then one for all the work
+        got = self._turns()
+        self.assertEqual(len(got), 3 * n - (n - 1))
+        text = " ".join(t[2] for t in got)
+        self.assertEqual(text, " ".join(f"a{i} b{i} c{i}" for i in range(n)))   # nothing lost or doubled
+
+    def test_group_stitched_away_does_not_cut_the_window(self):
+        # g1 is one turn by the same speaker: stitching moves it into g0 and leaves g1 bare.
+        self._load(["07:00:00", "07:05:00", "07:10:00", "07:15:00"],
+                   [("g0", 0, "Ann", "One.", "07:00:00"), ("g1", 0, "Ann", "Two.", "07:05:00"),
+                    ("g2", 0, "Bob", "Three.", "07:10:00"), ("g3", 0, "Bob", "Four.", "07:15:00")])
+        _pipeline(self.db)._stitch_boundaries()
+        self.db.build_final_table()
+        (window,) = self.db.get_final_export()
+        self.assertEqual(window["broadcast_time"], "07:00:00 - 07:15:00")
+        self.assertEqual(window["n_segments"], 2)
+        self.assertIn("One. Two.", window["stitched_dialogue"])
+
+    def test_run_that_called_no_model_is_not_recorded(self):
+        p = _pipeline(self.db)
+        p.run_info, p.stage_costs = {"engine": "window"}, {"window_diarization": (0, 0, 0.0)}
+        p.total_input_tokens = p.total_output_tokens = 0
+        p._record_run()
+        with self.db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

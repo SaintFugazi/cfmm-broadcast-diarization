@@ -158,7 +158,10 @@ def run_batch(client, model: str, requests: list, state_path: str, logger,
 
     The job name is saved to `state_path` as soon as it is created, and the downloaded
     results next to it, so an interrupted run picks up the same job or results instead of
-    paying again. Call `clear_batch(state_path)` once the results are safely stored. Returns
+    paying again. That also holds when the interrupted run had already stored some of the
+    results: the next run then asks for fewer keys, all of them part of the saved job, and
+    gets the saved job's results (the keys it no longer asks for are ignored by the caller).
+    Call `clear_batch(state_path)` once the results are safely stored. Returns
     {key: ("ok", text, usage) | ("blocked", message, usage) | ("error", message, usage)}.
     Keys missing from the result (e.g. the job failed) are simply absent.
     """
@@ -168,13 +171,15 @@ def run_batch(client, model: str, requests: list, state_path: str, logger,
         with open(state_path, encoding="utf-8") as f:
             state = json.load(f)
     keys = [k for k, _ in requests]
+    same_job = (bool(state.get("keys")) and set(keys) <= set(state["keys"])
+                and state.get("model", model) == model)
 
-    if state.get("keys") == keys and os.path.exists(results_path):
+    if same_job and os.path.exists(results_path):
         logger.info(f"Using batch results already downloaded to {results_path}")
         with open(results_path, encoding="utf-8") as f:
             return _parse_results(f.read())
 
-    if state.get("job") and state.get("keys") == keys:
+    if state.get("job") and same_job:
         job = client.batches.get(name=state["job"])
         logger.info(f"Resuming batch job {job.name} ({_state_name(job)})")
     else:

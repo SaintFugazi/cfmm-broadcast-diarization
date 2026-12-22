@@ -26,7 +26,7 @@ There are two engines. The **window engine** is the default (see [below](#window
 | 6 | **Segmentation** | Uses a Gemini LLM to split each group at speaker-change boundaries, producing ordered verbatim segments with no attribution yet |
 | 7 | **Attribution** | Uses a Gemini LLM to assign each segment a speaker name, role, speaker type, confidence score, and a cleaned dialogue text |
 | 8 | **Verification** | Re-checks attributions below the confidence threshold using a Gemini LLM; corrects speaker and role where needed. It never replaces a name or clip label with a bare role ("Host / Dawn" stays, not "News Anchor"), unless the name is only addressed in that line ("And actually, Stefan, ...") |
-| 9 | **Boundary Stitching** | Merges the last dialogue of one group with the first of the next when the speaker is the same, eliminating artificial cross-group splits |
+| 9 | **Boundary Stitching** | Merges the last dialogue of one group with the first of the next when the speaker (and, in the window engine, the content label) is the same, eliminating artificial cross-group splits. Groups more than `GROUP_MAX_MINUTES` apart are a break in the broadcast and are never merged |
 | 10 | **Export** | Merges consecutive groups into broadcast windows, builds the `final` table, and writes it to Excel |
 
 Progress is persisted to a local SQLite database after each step, so interrupted runs resume where they left off rather than restarting from scratch.
@@ -38,7 +38,7 @@ Built for the recent exports, which arrive **already punctuated** (97% of Decemb
 | Step | Name | Description |
 |------|------|-------------|
 | 1–2 | **Ingest, Group** | As above |
-| 3 | **Punctuation gate** | A code check sends only groups that arrived without punctuation to the punctuation agent; the rest are used as they are (`punctuation_source = source`) |
+| 3 | **Punctuation gate** | A code check sends only groups that arrived without punctuation to the punctuation agent; the rest are used as they are (`punctuation_source = source`). Groups with no text at all get the status `EMPTY`: they are never sent to a model, have no turns, and are not counted as failures |
 | 4 | **Window diarization** | Each run of one programme is cut into chunks of up to `WINDOW_MAX_MINUTES` (5), with the previous `WINDOW_CONTEXT_MINUTES` (30) shown read-only so names introduced earlier carry over. The model sees numbered sentence units and returns a speaker roster plus, per turn, a unit range, speaker, confidence and a **content label** (`news`, `advert`, `promo`, `weather`, `sport`, `other`). Turn text is rebuilt **verbatim** from the units (only `>>` markers removed), so quotes match Critical Mention exactly and output tokens stay small |
 | 5 | **Verification** | Only with `--verify` |
 | 6–7 | **Stitching, Export** | As above |
@@ -48,7 +48,7 @@ Differences from the legacy engine:
 - **Nothing is filtered out.** Non-news turns are kept and tagged; the export shows them as `**Speaker ( Voiceover )** [advert] : ...` and the `content_mix` column gives each window's share of words per label.
 - **Text is not rewritten.** Filler words and ASR misspellings stay as broadcast.
 - **Safety blocks cost at most one 5-minute group.** A refused chunk is retried group by group; a group that is still refused gets one `UNKNOWN` turn flagged `BLOCKED_WINDOW`.
-- **`--batch`** sends every chunk as one [Gemini Batch API](https://ai.google.dev/gemini-api/docs/batch-mode) job at half price. Results take minutes to hours; the job name is saved next to the database, so rerunning the same command resumes the job instead of paying twice. Chunks the batch could not finish are retried in realtime.
+- **`--batch`** sends every chunk as one [Gemini Batch API](https://ai.google.dev/gemini-api/docs/batch-mode) job at half price. Results take minutes to hours; the job name is saved next to the database, so rerunning the same command resumes the job instead of paying twice, also when the run stopped while it was storing the results. Chunks the batch could not finish are retried in realtime. If the whole job fails, expires or is cancelled, the run stops rather than sending everything at the realtime price: rerun the command to submit a new job, or drop `--batch`.
 - **Thinking is set to `LOW`** (`WINDOW_THINKING_LEVEL`, or `GEMINI_THINKING_LEVEL` in `.env`). Thinking tokens are billed as output; the window engine counts them in its cost, the legacy stages do not.
 
 ```powershell

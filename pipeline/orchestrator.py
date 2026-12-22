@@ -12,7 +12,7 @@ from .attribution import AttributionAgent
 from .verify import VerificationAgent
 from .count import TokenCounter
 from .window_diarize import WindowDiarizationAgent, PROMPT_PATH as WINDOW_PROMPT_PATH
-from .windowing import needs_punctuation
+from .windowing import is_blank, needs_punctuation
 
 from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
@@ -22,6 +22,7 @@ from utils.results_db import write_results_db
 from config.constants import (
     RowStatus,
     COUNT_OVER,
+    GROUP_MAX_MINUTES,
     PunctuationSource,
     VERIFICATION_CONFIDENCE_THRESHOLD,
     WINDOW_MAX_MINUTES,
@@ -29,6 +30,8 @@ from config.constants import (
 )
 
 logger = get_logger(__name__)
+
+STITCH_COMMIT_EVERY = 500   # boundary merges per transaction (see _stitch_boundaries)
 
 STEPS = ["group", "relevance", "punctuation", "count", "segmentation", "attribution"]
 ENGINES = ["legacy", "window"]
@@ -271,20 +274,28 @@ class DiarizationPipeline:
             raise
 
     def _punctuation_gate(self):
-        """Mark groups that arrived punctuated as PUNCTUATED (no LLM); send the rest, and
-        earlier failures, to the punctuation agent."""
+        """Mark groups that arrived punctuated as PUNCTUATED (no LLM) and groups with no
+        text as EMPTY (nothing to diarize); send the rest, and earlier failures, to the
+        punctuation agent.
+
+        The local marks are written in one transaction each: one commit per group made a
+        month (10,000 groups) take about ten minutes. Nothing is lost if the run stops
+        before a commit: those groups are still PENDING and the gate runs again."""
         pending = self.db.get_row_by_status(RowStatus.PENDING, "grouped")
-        to_punctuate = []
+        to_punctuate, empty, already = [], [], []
         for row in pending:
-            if needs_punctuation(row.get("plain_text") or ""):
+            text = row.get("plain_text") or ""
+            if is_blank(text):
+                empty.append(row["group_id"])
+            elif needs_punctuation(text):
                 to_punctuate.append(row)
             else:
-                self.db.update_punctuated(row["group_id"], row["plain_text"],
-                                          source=PunctuationSource.SOURCE)
-                self.db.update_status("grouped", row["group_id"], RowStatus.PUNCTUATED)
-        already = len(pending) - len(to_punctuate)
+                already.append(row["group_id"])
+        self.db.set_status_many(empty, RowStatus.EMPTY)
+        self.db.mark_source_punctuated(already)
         to_punctuate += self.db.get_row_by_status(RowStatus.FAILED_P, "grouped")
-        logger.info(f"Punctuation gate: {already} group(s) already punctuated, "
+        logger.info(f"Punctuation gate: {len(already)} group(s) already punctuated, "
+                    f"{len(empty)} with no text (skipped), "
                     f"{len(to_punctuate)} sent to the LLM")
         if to_punctuate:
             self._punctuate(to_punctuate)
@@ -359,59 +370,83 @@ class DiarizationPipeline:
         groups, if the last dialogue of group N and the first dialogue of group N+1 share the
         same speaker (and neither is UNKNOWN), the latter is appended to the former and deleted.
 
+        Only groups that follow on from each other are stitched: a boundary with more than
+        GROUP_MAX_MINUTES between the two group starts is a break in the broadcast (the export
+        starts a new window there), and the turns either side are different moments even if
+        the speaker label is the same ("Presenter" at 07:55 and at 13:00). Turns with
+        different content labels (news / advert / ...) are not merged either, so the label of
+        the second one is not lost.
+
         Each boundary is stitched at most once, so rerunning or resuming the pipeline does not
         keep pulling turns across it. Attribution numbers a group's turns from 0 and a stitch
         deletes turn 0 of group N+1, so a group whose first remaining turn is not 0 has already
         been stitched (this also holds for databases written before this check existed).
+
+        All reads and writes share one connection, committed every STITCH_COMMIT_EVERY merges
+        (one connection and one commit per merge took over an hour on a month of data). Each
+        merge is an UPDATE and a DELETE in the same transaction, so a crash can only lose
+        whole merges, and the rule above lets the next run carry on from there.
         """
         from itertools import groupby
 
         groups = self.db.get_ordered_groups()
         merged = 0
+        minutes = lambda g: datetime.strptime(g["broadcast_time"], "%H:%M:%S")
 
         key = lambda g: (g["broadcast_date"], g["channel_name"])
-        for _, channel_groups in groupby(groups, key=key):
-            channel_groups = list(channel_groups)
-            for i in range(len(channel_groups) - 1):
-                group_a = channel_groups[i]
-                group_b = channel_groups[i + 1]
+        with self.db.get_connection() as conn:
+            for _, channel_groups in groupby(groups, key=key):
+                channel_groups = list(channel_groups)
+                for i in range(len(channel_groups) - 1):
+                    group_a = channel_groups[i]
+                    group_b = channel_groups[i + 1]
 
-                last_of_a = self.db.get_boundary_dialogue(group_a["group_id"], "last")
-                first_of_b = self.db.get_boundary_dialogue(group_b["group_id"], "first")
+                    gap_min = (minutes(group_b) - minutes(group_a)).total_seconds() / 60
+                    if gap_min > GROUP_MAX_MINUTES:
+                        continue  # a break in the broadcast, not a continuation
 
-                if not last_of_a or not first_of_b:
-                    continue
-                if (first_of_b.get("order_index") or 0) != 0:
-                    continue  # this boundary was stitched on an earlier run
+                    last_of_a = self.db.get_boundary_dialogue(group_a["group_id"], "last", conn)
+                    first_of_b = self.db.get_boundary_dialogue(group_b["group_id"], "first", conn)
 
-                speaker_a = (last_of_a.get("speaker") or "").strip()
-                speaker_b = (first_of_b.get("speaker") or "").strip()
+                    if not last_of_a or not first_of_b:
+                        continue
+                    if (first_of_b.get("order_index") or 0) != 0:
+                        continue  # this boundary was stitched on an earlier run
 
-                if not speaker_a or not speaker_b:
-                    continue
-                if speaker_a.upper() == "UNKNOWN" or speaker_b.upper() == "UNKNOWN":
-                    continue
-                if speaker_a.lower() != speaker_b.lower():
-                    continue
+                    speaker_a = (last_of_a.get("speaker") or "").strip()
+                    speaker_b = (first_of_b.get("speaker") or "").strip()
 
-                merged_text = last_of_a["dialogue"].rstrip() + " " + first_of_b["dialogue"].lstrip()
-                self.db.merge_boundary_dialogues(
-                    last_of_a["dialogue_id"],
-                    first_of_b["dialogue_id"],
-                    merged_text,
-                )
-                merged += 1
-                logger.info(
-                    f"Boundary stitched: [{group_a['broadcast_time']}] -> [{group_b['broadcast_time']}] "
-                    f"speaker='{speaker_a}'"
-                )
+                    if not speaker_a or not speaker_b:
+                        continue
+                    if speaker_a.upper() == "UNKNOWN" or speaker_b.upper() == "UNKNOWN":
+                        continue
+                    if speaker_a.lower() != speaker_b.lower():
+                        continue
+                    if (last_of_a.get("content") or None) != (first_of_b.get("content") or None):
+                        continue
+
+                    merged_text = last_of_a["dialogue"].rstrip() + " " + first_of_b["dialogue"].lstrip()
+                    self.db.merge_boundary_dialogues(
+                        last_of_a["dialogue_id"],
+                        first_of_b["dialogue_id"],
+                        merged_text,
+                        conn,
+                    )
+                    merged += 1
+                    if merged % STITCH_COMMIT_EVERY == 0:
+                        conn.commit()
+                    logger.info(
+                        f"Boundary stitched: [{group_a['broadcast_time']}] -> [{group_b['broadcast_time']}] "
+                        f"speaker='{speaker_a}'"
+                    )
+            conn.commit()
 
         logger.info(f"Boundary stitching complete: {merged} merge(s) applied.")
 
     def _record_run(self):
         """Log what this run paid for, so the results file says how its data was made."""
-        if not self.stage_costs:
-            return
+        if not (self.total_input_tokens or self.total_output_tokens):
+            return      # nothing was sent to a model (e.g. a rerun with nothing left to do)
         prompt = self.run_info.get("prompt_file")
         sha = None
         if prompt and os.path.exists(prompt):
