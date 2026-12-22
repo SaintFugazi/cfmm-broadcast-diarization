@@ -321,14 +321,36 @@ A window is formed by merging consecutive grouped transcript blocks whose broadc
 
 ### The SQLite results file
 
-Open it from Python (`sqlite3`, `pandas.read_sql`), R, DuckDB, or the free [DB Browser for SQLite](https://sqlitebrowser.org/) app. Tables (layout version in `meta.schema_version`, currently 1; see [utils/results_db.py](utils/results_db.py)):
+Open it from Python (`sqlite3`, `pandas.read_sql`), R, DuckDB, or the free [DB Browser for SQLite](https://sqlitebrowser.org/) app. Tables (layout version in `meta.schema_version`, currently 2; see [utils/results_db.py](utils/results_db.py)):
 
 | Table | One row per | Key columns |
 |---|---|---|
-| `windows` | broadcast window | `window_id` (`"<date> <start time> <channel>"`), `broadcast_date`, `start_time`, `end_time`, `channel_name`, `program_title`, `duration_min`, `n_turns`, `speakers`, `content_mix`, `stitched_dialogue`, `diarized_dialogue` |
-| `turns` | speaker turn | `turn_id`, `window_id`, `turn_index` (reading order in the window), `broadcast_date`, `broadcast_time`, `channel_name`, `program_title`, `speaker` (as the window shows it), `speaker_raw` (as the model labelled the turn), `role`, `speaker_type`, `content`, `confidence`, `verification_score`, `block_status`, `note`, `text`, `group_id` |
+| `windows` | broadcast window | `window_id` (`"<date> <start time> <channel>"`), `broadcast_date`, `start_time`, `end_time`, `channel_name`, `program_title`, `duration_min`, `n_turns`, `speakers`, `content_mix`, `stitched_dialogue`, `diarized_dialogue`, `keyword_hits`, `keyword_turns`, `keyword_terms` |
+| `turns` | speaker turn | `turn_id`, `window_id`, `turn_index` (reading order in the window), `broadcast_date`, `broadcast_time`, `channel_name`, `program_title`, `speaker` (as the window shows it), `speaker_raw` (as the model labelled the turn), `role`, `speaker_type`, `content`, `confidence`, `verification_score`, `block_status`, `note`, `text`, `group_id`, `keyword_hits`, `keyword_terms` |
 | `runs` | pipeline run that paid for model calls | `model`, `thinking_level`, `batch`, `chunk_minutes`, `lead_in_minutes`, `prompt_file`, `prompt_sha256`, `input_tokens`, `output_tokens` (incl. thinking), `cost_usd`, `finished_at` |
-| `meta` | setting | `schema_version`, `source_file`, `written_at`, `pipeline_commit` |
+| `meta` | setting | `schema_version`, `source_file`, `written_at`, `pipeline_commit`, `keyword_file`, `keyword_file_sha256`, `keyword_terms` |
+
+#### Keyword columns
+
+Every turn and window records how often the Muslim/Islam search terms occur in it. The terms are in
+[config/muslim_filters.txt](config/muslim_filters.txt), kept in Critical Mention's own search form
+(`"Islam" OR "Muslim" OR ...`), so the same file can be pasted into a Critical Mention search. Matching
+is whole-word and case-insensitive; straight and curly apostrophes count as the same; at any position
+the longest term wins (`Shia's` counts once). See [utils/keywords.py](utils/keywords.py).
+
+- `keyword_hits`: occurrences; `keyword_turns` (windows only): turns with at least one;
+  `keyword_terms`: which terms, most frequent first, e.g. `Muslim (4), Mosque`.
+- Counted when the results are written, so after editing the list run `--export_only`: no Gemini calls.
+  Set `DIARIZATION_KEYWORDS_FILE` in `.env` to use another list. With no list the columns are empty
+  (NULL), never 0.
+- They find what is **said**. A passage about Muslims that names none of the terms (a crime
+  attributed to a religion without naming it) has `keyword_hits = 0`.
+
+```sql
+-- Programmes that mention the terms, most mentions first
+SELECT window_id, program_title, keyword_hits, keyword_terms
+FROM windows WHERE keyword_hits > 0 ORDER BY keyword_hits DESC;
+```
 
 ```sql
 -- Who spoke most in news, by channel
@@ -370,6 +392,7 @@ DETACH m;
 | `speakers` | Unique speakers in order of first appearance, comma-separated. Labels for the same person within a window are merged into the fullest one ("Ali" into "Ali Fortescue", "Host / Dawn" into "Dawn Neesom"); the `dialogues` table keeps the original labels |
 | `stitched_dialogue` | Full dialogue text, grouped by transcript block with timestamps |
 | `diarized_dialogue` | Speaker-labelled dialogue; consecutive turns from the same speaker are merged under one heading |
+| `keyword_hits`, `keyword_turns`, `keyword_terms` | Muslim/Islam search terms in the window: occurrences, turns containing them, which terms (see [Keyword columns](#keyword-columns)). The `turns` sheet has `Keyword Hits` and `Keyword Terms` per turn |
 
 If `--limit` was used, the output filenames include the limit value (e.g. `my_export_limit_50.sqlite`, `my_export_limit_50_dialogues.xlsx`) so test runs do not overwrite full runs.
 

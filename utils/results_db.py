@@ -8,7 +8,12 @@ file with a fixed, documented layout that other tools can rely on:
     windows  one row per broadcast window (full text, never cut off as Excel does)
     turns    one row per speaker turn, linked to its window by window_id
     runs     the model, settings, prompt and cost of each run that produced the data
-    meta     schema_version, source file, when the file was written, pipeline commit
+    meta     schema_version, source file, when the file was written, pipeline commit,
+             and which keyword list the keyword_* columns were counted with
+
+Keyword columns (schema 2): every turn and window carries how often the Muslim/Islam search
+terms in config/muslim_filters.txt occur in it (see utils/keywords.py). They are counted
+when this file is written, so changing the list only needs `main.py --export_only`.
 
 IDs are stable text, not row counters, so monthly files can be combined into a year:
 window_id is "<date> <start time> <channel>", turn_id is the pipeline's dialogue_id.
@@ -19,11 +24,12 @@ import sqlite3
 import subprocess
 from datetime import datetime, timezone
 
+from utils.keywords import load_matcher, summarise
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"   # 2: keyword_* columns on windows and turns
 
 SCHEMA = """
 CREATE TABLE meta (
@@ -58,7 +64,10 @@ CREATE TABLE windows (
     speakers          TEXT,               -- in order of first appearance
     content_mix       TEXT,               -- share of words per content label
     stitched_dialogue TEXT,               -- verbatim text, "[time] ..." per 5-minute group
-    diarized_dialogue TEXT                -- "**Speaker ( X )** [label] : ..." per turn
+    diarized_dialogue TEXT,               -- "**Speaker ( X )** [label] : ..." per turn
+    keyword_hits      INTEGER,            -- search-term occurrences across the window's turns
+    keyword_turns     INTEGER,            -- turns with at least one
+    keyword_terms     TEXT                -- "Muslim (4), Mosque", most frequent first
 );
 CREATE TABLE turns (
     turn_id            TEXT PRIMARY KEY,
@@ -78,13 +87,16 @@ CREATE TABLE turns (
     block_status       TEXT,              -- set when a safety block degraded the turn
     note               TEXT,
     text               TEXT,
-    group_id           TEXT
+    group_id           TEXT,
+    keyword_hits       INTEGER,           -- search-term occurrences in this turn's text
+    keyword_terms      TEXT               -- "Muslim (2), Islam"
 );
 CREATE INDEX turns_window  ON turns (window_id, turn_index);
 CREATE INDEX turns_speaker ON turns (speaker);
 CREATE INDEX turns_content ON turns (content);
 CREATE INDEX turns_channel ON turns (channel_name, broadcast_date);
 CREATE INDEX windows_channel ON windows (channel_name, broadcast_date);
+CREATE INDEX turns_keywords ON turns (keyword_hits);
 """
 
 
@@ -100,10 +112,22 @@ def _git_commit() -> str:
         return ""
 
 
-def write_results_db(working_db_path: str, out_path: str, source_file: str = "") -> dict:
+def write_results_db(working_db_path: str, out_path: str, source_file: str = "",
+                     matcher=None) -> dict:
     """Copy windows, turns and runs from the working database into a fresh file at
     `out_path`. Call after DatabaseManager.build_final_table(). The file is written next to
-    its destination and renamed into place, so a failed write never leaves half a file."""
+    its destination and renamed into place, so a failed write never leaves half a file.
+
+    `matcher` (utils.keywords.KeywordMatcher) counts the search terms; by default the
+    configured list. With no list on disk the keyword columns are left empty (NULL), never
+    zero, so a missing list cannot pass for "no mentions".
+
+    Returns counts, plus "keywords": {window_id: {"hits", "turns", "terms"}} for the Excel
+    export."""
+    if matcher is None:
+        matcher = load_matcher()
+        if matcher is None:
+            logger.warning("No keyword list found; keyword columns will be empty")
     src = sqlite3.connect(f"file:{working_db_path}?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
 
@@ -121,7 +145,7 @@ def write_results_db(working_db_path: str, out_path: str, source_file: str = "")
     if len(set(key_by_id.values())) != len(key_by_id):
         raise RuntimeError("two windows share a date, start time and channel")
 
-    turns = []
+    turns, per_window = [], {}
     for t in src.execute("""
             SELECT ft.window_id, ft.turn_index, ft.speaker AS shown, d.dialogue_id, d.speaker,
                    d.role, d.speaker_type, d.content, d.confidence_score, d.verification_score,
@@ -132,11 +156,15 @@ def write_results_db(working_db_path: str, out_path: str, source_file: str = "")
             JOIN dialogues d ON d.dialogue_id = ft.dialogue_id
             JOIN grouped g   ON g.group_id = d.group_id
             ORDER BY ft.window_id, ft.turn_index"""):
+        hits = matcher.count(t["dialogue"]) if matcher else None
+        per_window.setdefault(key_by_id[t["window_id"]], []).append(hits)
         turns.append((t["dialogue_id"], key_by_id[t["window_id"]], t["turn_index"],
                       t["broadcast_date"], t["broadcast_time"], t["channel_name"],
                       t["program_title"], t["shown"], t["speaker"], t["role"], t["speaker_type"],
                       t["content"], t["confidence_score"], t["verification_score"],
-                      t["block_status"], t["note"], t["dialogue"], t["group_id"]))
+                      t["block_status"], t["note"], t["dialogue"], t["group_id"],
+                      sum(hits.values()) if matcher else None,
+                      (matcher.describe(hits) or None) if matcher else None))
 
     has_runs = src.execute("SELECT 1 FROM sqlite_master WHERE name = 'runs'").fetchone()
     runs = [tuple(r) for r in src.execute(
@@ -147,6 +175,13 @@ def write_results_db(working_db_path: str, out_path: str, source_file: str = "")
 
     if windows and not turns:
         raise RuntimeError("windows have no turns: rebuild the final table first")
+
+    keywords = {}
+    if matcher:
+        keywords = {w[0]: summarise(per_window.get(w[0], [])) for w in windows}
+    windows = [w + ((keywords[w[0]]["hits"], keywords[w[0]]["turns"],
+                     keywords[w[0]]["terms"] or None) if matcher else (None, None, None))
+               for w in windows]
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     tmp = out_path + ".tmp"
@@ -160,10 +195,13 @@ def write_results_db(working_db_path: str, out_path: str, source_file: str = "")
             ("source_file", source_file),
             ("written_at", datetime.now(timezone.utc).isoformat(timespec="seconds")),
             ("pipeline_commit", _git_commit()),
+            ("keyword_file", os.path.basename(matcher.source) if matcher else ""),
+            ("keyword_file_sha256", matcher.sha256 if matcher else ""),
+            ("keyword_terms", str(len(matcher.terms)) if matcher else "0"),
         ])
         out.executemany(f"INSERT INTO runs VALUES ({','.join('?' * 14)})", runs)
-        out.executemany(f"INSERT INTO windows VALUES ({','.join('?' * 12)})", windows)
-        out.executemany(f"INSERT INTO turns VALUES ({','.join('?' * 18)})", turns)
+        out.executemany(f"INSERT INTO windows VALUES ({','.join('?' * 15)})", windows)
+        out.executemany(f"INSERT INTO turns VALUES ({','.join('?' * 20)})", turns)
         out.commit()
     finally:
         out.close()
@@ -171,4 +209,9 @@ def write_results_db(working_db_path: str, out_path: str, source_file: str = "")
 
     cost = sum(r[12] or 0 for r in runs)
     logger.info(f"Wrote {len(windows)} window(s) and {len(turns)} turn(s) to {out_path}")
-    return {"windows": len(windows), "turns": len(turns), "runs": len(runs), "cost_usd": cost}
+    if matcher:
+        hit_windows = sum(1 for k in keywords.values() if k["hits"])
+        logger.info(f"Keyword terms found in {hit_windows} of {len(windows)} window(s), "
+                    f"{sum(1 for t in turns if t[18])} turn(s)")
+    return {"windows": len(windows), "turns": len(turns), "runs": len(runs), "cost_usd": cost,
+            "keywords": keywords}

@@ -381,6 +381,9 @@ Open it in Excel. **Each row is one stretch of one programme** (a "window"), e.g
 | `speakers` | Everyone who spoke, in order | `Dawn Neesom, Paul Birch, Host / Andrew` |
 | `stitched_dialogue` | The cleaned-up text, without speaker names | – |
 | `diarized_dialogue` | **The main result**: the text split into turns, each with its speaker | `**Speaker ( Paul Birch )** : No. Good morning, both…` |
+| `keyword_hits` | How many times the Muslim/Islam search terms were said in this stretch | `7` |
+| `keyword_turns` | How many turns contain at least one of them | `3` |
+| `keyword_terms` | Which terms, most frequent first | `Muslim (4), Mosque (2), Eid` |
 
 The text cells are long. To read one comfortably, click the cell and widen the column, or turn on **Home → Wrap Text**. You can also copy the cell into Notepad.
 
@@ -391,6 +394,8 @@ The text cells are long. To read one comfortably, click the cell and widen the c
 - **`Host / Andrew`**: the presenter, with only a first name known.
 
 Speaker labels are Gemini's best judgement, not a guarantee. For anything you'll quote or count, spot-check it against the text.
+
+**Finding programmes about Muslims or Islam:** filter `keyword_hits` to above 0 (on the `turns` sheet, `Keyword Hits`). The terms are the list in `config\muslim_filters.txt`, the same search used on Critical Mention. These columns only find the words themselves: a story about Muslims that never uses one of the terms shows 0. If you change the list, run `python main.py --filename <name> --export_only` to recount. It takes a minute and costs nothing.
 
 ---
 

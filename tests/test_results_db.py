@@ -11,6 +11,7 @@ from contextlib import closing
 
 from config.constants import RowStatus
 from utils.db_manager import DatabaseManager
+from utils.keywords import KeywordMatcher
 from utils.results_db import write_results_db
 
 LONG = "word " * 8000   # 40,000 characters: more than one Excel cell holds
@@ -89,7 +90,7 @@ class ResultsDbTest(unittest.TestCase):
         self.assertEqual(self._q("SELECT model, cost_usd FROM runs"),
                          [("gemini-3.1-flash-lite", 1.5)])
         meta = dict(self._q("SELECT key, value FROM meta"))
-        self.assertEqual((meta["schema_version"], meta["source_file"]), ("1", "in.csv"))
+        self.assertEqual((meta["schema_version"], meta["source_file"]), ("2", "in.csv"))
         self.assertFalse(os.path.exists(self.out + ".tmp"))
 
     def test_monthly_files_combine_without_id_clashes(self):
@@ -127,3 +128,56 @@ class ResultsDbTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResultsDbKeywordTest(unittest.TestCase):
+    """Keyword columns: counted per turn, totalled per window, recorded in meta."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = DatabaseManager(os.path.join(self.tmp, "work.db"))
+        self.db.insert_grouped([_group("g0", "07:00:00", "07:04:00"),
+                                _group("g1", "09:00:00", "09:04:00")])
+        self.db.insert_dialogues([
+            _turn("d0", "g0", "07:00:00", 0, "Ali", "Muslims prayed at the mosque. Muslims!"),
+            _turn("d1", "g0", "07:00:00", 1, "Guest", "The weather is fine."),
+            _turn("d2", "g0", "07:00:00", 2, "Ali", "Islam was mentioned."),
+            _turn("d3", "g1", "09:00:00", 0, "Host", "Later news."),
+        ])
+        for gid in ("g0", "g1"):
+            self.db.update_status("grouped", gid, RowStatus.ATTRIBUTED)
+        self.db.build_final_table()
+        self.out = os.path.join(self.tmp, "results.sqlite")
+        self.matcher = KeywordMatcher(["Muslims", "Mosque", "Islam"], source="terms.txt",
+                                      sha256="abc")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _q(self, sql):
+        with closing(sqlite3.connect(self.out)) as c:
+            return c.execute(sql).fetchall()
+
+    def test_turns_and_windows_carry_counts(self):
+        stats = write_results_db(self.db.db_path, self.out, matcher=self.matcher)
+        self.assertEqual(self._q("SELECT turn_id, keyword_hits, keyword_terms FROM turns "
+                                 "ORDER BY turn_id"),
+                         [("d0", 3, "Muslims (2), Mosque"), ("d1", 0, None),
+                          ("d2", 1, "Islam"), ("d3", 0, None)])
+        self.assertEqual(self._q("SELECT keyword_hits, keyword_turns, keyword_terms FROM windows "
+                                 "ORDER BY start_time"),
+                         [(4, 2, "Muslims (2), Islam, Mosque"), (0, 0, None)])
+        self.assertEqual(stats["keywords"]["2026-12-01 07:00:00 CH"]["hits"], 4)
+        meta = dict(self._q("SELECT key, value FROM meta"))
+        self.assertEqual((meta["keyword_file"], meta["keyword_terms"]), ("terms.txt", "3"))
+
+    def test_without_a_list_the_columns_are_empty_not_zero(self):
+        import utils.results_db as rdb
+        original = rdb.load_matcher
+        rdb.load_matcher = lambda: None
+        try:
+            write_results_db(self.db.db_path, self.out)
+        finally:
+            rdb.load_matcher = original
+        self.assertEqual(self._q("SELECT DISTINCT keyword_hits FROM turns"), [(None,)])
+        self.assertEqual(dict(self._q("SELECT key, value FROM meta"))["keyword_terms"], "0")
