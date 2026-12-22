@@ -18,7 +18,8 @@ from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
 from utils.gemini_calls import cost_usd
-from utils.results_db import write_results_db
+from utils.keywords import KeywordMatcher, load_matcher
+from utils.results_db import window_key, write_results_db
 from config.paths import INPUT_DIR, OUTPUT_DIR
 from config.constants import (
     RowStatus,
@@ -482,7 +483,11 @@ class DiarizationPipeline:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         suffix = f"_limit_{self.limit}" if self.limit else ""
         results_path = os.path.join(OUTPUT_DIR, f"{self.filename}{suffix}.sqlite")
-        write_results_db(self.db.db_path, results_path, source_file=os.path.basename(self.file))
+        matcher = load_matcher()
+        if matcher is None:
+            logger.warning("No keyword list found; keyword columns will be empty")
+        written = write_results_db(self.db.db_path, results_path,
+                                   source_file=os.path.basename(self.file), matcher=matcher)
         print(f"  Saved: {results_path}")
         if not self.xlsx:
             return
@@ -491,6 +496,19 @@ class DiarizationPipeline:
 
         df = pd.DataFrame(rows)
         turns = pd.DataFrame(self.db.get_dialogues_export())
+        if matcher is not None:
+            # Same counts as the .sqlite file: windows from its per-window totals (matched by
+            # date, start time and channel), turns counted on their own text.
+            kw = written["keywords"]
+            keys = [window_key(r["broadcast_date"], (r["broadcast_time"] or "").partition(" - ")[0],
+                               r["channel_name"]) for r in rows]
+            df["keyword_hits"] = [kw.get(k, {}).get("hits") for k in keys]
+            df["keyword_turns"] = [kw.get(k, {}).get("turns") for k in keys]
+            df["keyword_terms"] = [kw.get(k, {}).get("terms") or None for k in keys]
+            if not turns.empty:
+                counts = [matcher.count(t) for t in turns["Dialogue"]]
+                turns["Keyword Hits"] = [sum(c.values()) for c in counts]
+                turns["Keyword Terms"] = [KeywordMatcher.describe(c) or None for c in counts]
         with pd.ExcelWriter(out_path) as writer:
             df.to_excel(writer, sheet_name="windows", index=False)
             turns.to_excel(writer, sheet_name="turns", index=False)
