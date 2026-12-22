@@ -107,6 +107,7 @@ CLASSIFY_SCHEMA = _obj({
     "evidence": {"type": "array", "items": _obj({"turn": {"type": "integer"},
                                                  "quote": {"type": "string"}})},
     "relation": {"type": "string", "enum": RELATIONS},
+    "via_proxy": {"type": "boolean"},
     "stands_in_for": {"type": "string"},
     "adjacent_topic": {"type": "string", "enum": ADJACENT},
     "confidence": {"type": "number"},
@@ -146,7 +147,8 @@ List every segment of the programme in order. For each, give:
 Put the start where the topic is RAISED, including the host's set-up or the newsreader's lead-in;
 that is why the discussion happens and it belongs inside it. Do not split a discussion because a
 new speaker or caller joins; do split when the topic changes, even if the speakers stay the same.
-Do not merge separate stories because they share a theme."""
+Do not merge separate stories because they share a theme. On rolling news, every story in every
+bulletin cycle is its own segment; never give one title to a stretch covering several stories."""
 
 
 def classify_prompt() -> str:
@@ -169,9 +171,11 @@ Return:
 - reasoning: two or three sentences on why the relation fits.
 - evidence: the turns your decision rests on, each with a short verbatim quote (at most 30 words)
   copied exactly from that turn. Empty for "none" when nothing comes close.
-- relation: direct, passing, reference or none.
-- stands_in_for: for "reference", what in the text points to Muslims or Islam and why a listener
-  would read it that way. Otherwise empty.
+- relation: direct, passing, reference or none. Never infer religion from a person's name.
+- via_proxy: true when the relation rests on a stand-in for Muslims or Islam rather than their
+  being named: always for "reference", and for "passing by proxy". Otherwise false.
+- stands_in_for: when via_proxy is true, what in the text points to Muslims or Islam and why a
+  listener would read it that way. Otherwise empty.
 - adjacent_topic: the nearby topic area, if any, whatever the relation.
 - confidence: how sure you are of the relation, from 0 to 1."""
 
@@ -355,6 +359,7 @@ def review() -> Path:
             cont = item.get("continues", -1)
             named = any((matcher and matcher.count(e.get("quote") or ""))
                         or NAMING_EXTRA.search(e.get("quote") or "") for e in ev)
+            proxy = bool(c.get("via_proxy") and (c.get("stands_in_for") or "").strip())
             rows.append({
                 "programme": wid, "#": k, "kind": item.get("kind"),
                 "turns": f"T{start}-T{end}", "starts": (part[0]["time"] or "")[:5],
@@ -363,7 +368,7 @@ def review() -> Path:
                 "continues": by_pos.get(cont) if isinstance(cont, int) and cont >= 0 else None,
                 # A "passing" verdict needs Muslims or Islam named in its evidence; without
                 # that it is demoted to "none". The model's own answer stays in model_relation.
-                "relation": ("none" if c.get("relation") == "passing" and not named
+                "relation": ("none" if c.get("relation") == "passing" and not named and not proxy
                              else c.get("relation", "(filler, not classified)" if item.get("kind") == "filler" else None)),
                 "model_relation": c.get("relation"),
                 "confidence": c.get("confidence"), "adjacent_topic": c.get("adjacent_topic"),
@@ -371,8 +376,12 @@ def review() -> Path:
                 "evidence": "\n".join(f"T{e.get('turn')}: {e.get('quote')}" for e in ev) or None,
                 "quotes_found_in_text": verified,
                 "evidence_names_muslims": named,
-                "naming_test": ("FAIL" if c.get("relation") in ("direct", "passing") and not named
+                "naming_test": ("proxy" if c.get("relation") == "passing" and not named and proxy
+                                else "FAIL" if c.get("relation") in ("direct", "passing") and not named
                                 else "ok" if c.get("relation") else None),
+                # Ruled 2026-12-22: passing by proxy counts, and is flagged for a person to check.
+                "review_flag": ("passing by proxy" if c.get("relation") == "passing" and proxy and not named
+                                else "reference" if c.get("relation") == "reference" else None),
                 "keyword_hits": sum(t["kw"] or 0 for t in part),
                 "keyword_terms": ", ".join(f"{a} ({b})" for a, b in (c.get("keywords") or {}).items()) or None,
                 "reasoning": c.get("reasoning"),
@@ -389,6 +398,7 @@ def review() -> Path:
             "longest_discussion_min": max((r["est_min"] for r in disc), default=None),
             **{rel: sum(1 for r in mine if r["relation"] == rel) for rel in RELATIONS},
             "related_without_keywords": sum(1 for r in mine if r["relation"] in ("direct", "passing", "reference") and not r["keyword_hits"]),
+            "flagged_for_review": sum(1 for r in mine if r.get("review_flag")),
             "naming_test_fails": sum(1 for r in mine if r.get("naming_test") == "FAIL"),
             "keywords_but_none": sum(1 for r in mine if r["relation"] == "none" and r["keyword_hits"]),
             "keyword_hits": sum(t["kw"] or 0 for t in turns),
@@ -402,6 +412,7 @@ def review() -> Path:
         pd.DataFrame(progs).to_excel(xw, sheet_name="programmes", index=False)
         related = df[df["relation"].isin(["direct", "passing", "reference"])]
         related.to_excel(xw, sheet_name="related", index=False)
+        df[df["review_flag"].notna()].to_excel(xw, sheet_name="flagged", index=False)
         df[(df["relation"].isin(["direct", "passing", "reference"]) & (df["keyword_hits"] == 0))
            | ((df["relation"] == "none") & (df["keyword_hits"] > 0))].to_excel(
             xw, sheet_name="keywords_vs_model", index=False)

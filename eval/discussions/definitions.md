@@ -1,6 +1,7 @@
 # Working definitions: discussions and their relation to Muslims and Islam
 
-DRAFT for the pilot (2026-12-22). Not yet agreed with the client. Edit this file and rerun
+DRAFT for the pilot (2026-12-22). Two points are ruled (marked "client ruling"); the rest is
+not yet agreed. Edit this file and rerun
 `python -m eval.discussions_pilot classify` to apply changes; step 1 does not need rerunning.
 
 ## 1. What a discussion is
@@ -17,6 +18,10 @@ where the topic is **raised** and ends at the last turn before the programme mov
   to something else.
 - **A news bulletin:** each story is its own discussion. A round-up of headlines read one
   after another is a single **headlines** segment.
+- **Rolling news:** a news channel that repeats its bulletin every 15 or 30 minutes still
+  changes story every minute or two. Each story in each cycle is its own discussion (a repeat
+  **continues** the earlier one). A segment that runs past about 15 minutes while covering
+  several unrelated stories is wrong.
 - **Coming back to a topic:** if the programme returns to a topic after a break or another
   item ("back to the story we were discussing..."), that is a new discussion that **continues**
   the earlier one, and it says which.
@@ -40,11 +45,24 @@ an aside, an example in a list, or a detail.
 Examples: a piece on Christmas in schools that mentions Eid once as a comparison; a crime
 report that gives a location as "outside a mosque".
 
+**Passing by proxy** (client ruling, 2026-12-22): an aside that refers to Muslims through a
+stand-in rather than by name also counts as passing, and is **flagged** for review. Example:
+"we've seen it historically with the Pakistani rape gangs" in a discussion about something
+else. Say what stands in for the group, as for reference. The stand-in must point to Muslim or
+Islamic identity in the way it is used; the near-misses listed under **none** (Gaza, "BBC
+Arabic", migration in general) are still none.
+
 ### reference
 Muslims or Islam are **not named, or named only in passing, but the discussion is about them
 by implication**: a reasonable listener would understand it concerns Muslims, and that is
 part of the point being made. The classification must say **what stands in for the group**
 and why a listener would read it that way.
+**Crime stories, including grooming gangs** (client ruling, 2026-12-22): reference only when
+the discussion itself frames the perpetrators by their Muslim or Islamic identity, or by a
+stand-in for it ("Pakistani men", "a certain community", "their culture"). A grooming-gang
+discussion that never does this is **none**, with grooming gangs as the adjacent topic. The
+perpetrators' names alone never count: do not infer religion from a name.
+
 Examples:
 - a crime or attack where the perpetrator's religion is implied to explain it ("you know
   which community they come from", "no one will say what these men have in common");
