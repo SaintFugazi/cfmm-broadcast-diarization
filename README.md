@@ -165,11 +165,21 @@ If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope 
 
 ### 5. Add your input data
 
-Either download it with the extractor (next section), or export it from the Critical Mention web app by hand and place it in the `data/input/` folder. The CSV must contain these columns:
+Either download it with the extractor (next section), or export it from the Critical Mention web app by hand and place it in the `data/input/` folder (or the input folder you set, see below). The CSV must contain these columns:
 
 ```
 Broadcast Date, Broadcast Time, Program Title, Channel Name, Plain Text
 ```
+
+### Where files are kept
+
+Inputs go in `data/input/` and results in `data/output/` inside this project, unless `DIARIZATION_DATA_DIR` is set in `.env`; then they go in `<that folder>/input/` and `<that folder>/output/`. A relative path is taken from the project folder. In the CFMM workspace, where this project is a submodule, set it so that data stays outside the submodule:
+
+```
+DIARIZATION_DATA_DIR=../../data/broadcast-diarization
+```
+
+The paths are resolved in [config/paths.py](config/paths.py). Working databases (`<filename>.db`), logs and `eval/out/` stay in the project folder.
 
 ### Quick start
 

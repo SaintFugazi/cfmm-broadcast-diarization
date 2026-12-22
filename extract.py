@@ -202,7 +202,7 @@ def main() -> int:
     report_name = f"Auto {start_str}-{end_str}" + (" full" if args.slots == "full" else "")
 
     print(f"[INFO] Range: {start_str} -> {end_str} (UK time), slots={args.slots}, headless={args.headless}")
-    print(f"[INFO] Will save as: data/input/{export_filename(args.start, args.end, args.slots)}")
+    print(f"[INFO] Will save as: {os.path.join(INPUT_DIR, export_filename(args.start, args.end, args.slots))}")
     for channel, ch_slots in slots.items():
         print(f"[INFO]   {search_label(channel):<16} {len(ch_slots)} slot(s)")
     if not slots:

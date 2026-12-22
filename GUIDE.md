@@ -359,7 +359,7 @@ It won't start the diarization if any programme slot came back completely empty,
 
 ## Part 5: Read the results
 
-Two files are saved in **`data\output`**, named after your CSV:
+Two files are saved in **`data\output`** (or, if `DIARIZATION_DATA_DIR` is set in your `.env` file, in the `output` folder inside that folder), named after your CSV:
 
 - `critical_mention_2026-12-11_dialogues.xlsx`: **the spreadsheet**, for reading in Excel.
 - `critical_mention_2026-12-11.sqlite`: **the complete results**, for analysis. It's a database file; open it with the free app [DB Browser for SQLite](https://sqlitebrowser.org/) or from Python or R.

@@ -19,6 +19,7 @@ from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
 from utils.gemini_calls import cost_usd
 from utils.results_db import write_results_db
+from config.paths import INPUT_DIR, OUTPUT_DIR
 from config.constants import (
     RowStatus,
     COUNT_OVER,
@@ -50,7 +51,7 @@ class DiarizationPipeline:
         self.verify = verify      # window engine: also run the low-confidence verifier
         self.xlsx = xlsx          # also write the Excel workbook next to the SQLite results
         self.run_info = {"engine": engine, "model": os.getenv("GEMINI_MODEL")}
-        self.file = f"data/input/{self.filename}.csv"
+        self.file = os.path.join(INPUT_DIR, f"{self.filename}.csv")
         db_name = f"{self.filename}_limit_{limit}.db" if limit else f"{self.filename}.db"
         self.db_existed = os.path.exists(db_name)   # opening the manager creates the file
         self.db = DatabaseManager(db_name)
@@ -479,15 +480,15 @@ class DiarizationPipeline:
             logger.info("No windows to export. Skipping.")
             return
 
-        os.makedirs("data/output", exist_ok=True)
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
         suffix = f"_limit_{self.limit}" if self.limit else ""
-        results_path = f"data/output/{self.filename}{suffix}.sqlite"
-        write_results_db(self.db.db_path, results_path, source_file=self.file)
+        results_path = os.path.join(OUTPUT_DIR, f"{self.filename}{suffix}.sqlite")
+        write_results_db(self.db.db_path, results_path, source_file=os.path.basename(self.file))
         print(f"  Saved: {results_path}")
         if not self.xlsx:
             return
 
-        out_path = f"data/output/{self.filename}{suffix}_dialogues.xlsx"
+        out_path = os.path.join(OUTPUT_DIR, f"{self.filename}{suffix}_dialogues.xlsx")
 
         df = pd.DataFrame(rows)
         turns = pd.DataFrame(self.db.get_dialogues_export())

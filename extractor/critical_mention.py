@@ -38,7 +38,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-INPUT_DIR = os.path.join(REPO_ROOT, "data", "input")
+from config.paths import INPUT_DIR  # noqa: E402  data/input, or DIARIZATION_DATA_DIR/input (see config/paths.py)
 DEBUG_DIR = os.path.join(REPO_ROOT, "logs", "extractor_debug")
 
 # utils.logger opens a file under logs/ at import time, so the folder must exist first.

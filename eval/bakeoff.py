@@ -308,7 +308,8 @@ def cmd_legacy_csv(_args):
     out = df.loc[mask].copy()
     out["Broadcast Date"] = out["Broadcast Date"].dt.strftime("%m/%d/%Y")
     out["Broadcast Time"] = out["Broadcast Time"].apply(lambda t: t.strftime("%I:%M %p").lstrip("0") + " GMT")
-    path = os.path.join("data", "input", "eval_sample.csv")
+    from config.paths import INPUT_DIR
+    path = os.path.join(INPUT_DIR, "eval_sample.csv")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     out.to_csv(path, index=False)
     print(f"Wrote {len(out)} rows to {path}. Run: python main.py --filename eval_sample")

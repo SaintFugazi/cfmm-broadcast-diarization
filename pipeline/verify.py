@@ -21,6 +21,7 @@ from utils.logger import get_logger
 from utils.speaker_labels import is_generic
 from utils.prompt_loader import load_prompt
 from config.constants import BlockStatus
+from config.paths import OUTPUT_DIR
 from config.constants import (
     VERIFICATION_CONCURRENCY,
     VERIFICATION_MAX_RETRIES,
@@ -417,8 +418,8 @@ class VerificationAgent:
         """Write each group's verdicts + model reasoning to a human-readable .txt file."""
         if not self._response_log:
             return
-        os.makedirs("data/output", exist_ok=True)
-        out_path = "data/output/verification_responses.txt"
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        out_path = os.path.join(OUTPUT_DIR, "verification_responses.txt")
         with open(out_path, "w", encoding="utf-8") as f:
             for record in self._response_log:
                 f.write("=" * 80 + "\n")

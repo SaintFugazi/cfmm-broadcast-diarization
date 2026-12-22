@@ -2,7 +2,7 @@
 
 The working database (`<filename>.db` in the project folder) holds pipeline state: statuses,
 retry flags, raw and punctuated text. Its layout changes with the pipeline and every rerun
-writes to it. This module copies only the results into `data/output/<filename>.sqlite`, a
+writes to it. This module copies only the results into `<data folder>/output/<filename>.sqlite` (see config/paths.py), a
 file with a fixed, documented layout that other tools can rely on:
 
     windows  one row per broadcast window (full text, never cut off as Excel does)

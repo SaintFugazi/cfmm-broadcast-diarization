@@ -56,7 +56,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no_xlsx",
         action="store_true",
-        help="write only the SQLite results file (data/output/<filename>.sqlite), not Excel"
+        help="write only the SQLite results file (<data folder>/output/<filename>.sqlite), not Excel"
     )
 
     args = parser.parse_args()
