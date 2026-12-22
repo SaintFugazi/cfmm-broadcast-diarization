@@ -290,7 +290,10 @@ The `--filename` argument should be the name of your CSV file **without** the `.
 | `--batch` | Window engine: one Gemini Batch API job at half price; rerun to resume |
 | `--verify` | Window engine: also re-check turns below `VERIFICATION_CONFIDENCE_THRESHOLD` |
 | `--export_only` | Rebuild the windows and write the outputs again from the existing working database, without calling Gemini |
-| `--no_xlsx` | Write only the SQLite results file, not the Excel workbook |
+| `--no_xlsx` | Write only the SQLite results file, not the Excel workbooks |
+| `--no_discussions` | Skip the [discussion finder](#discussions), which otherwise runs after export |
+| `--discussions_only` | Run only the discussion finder, on the results an earlier run wrote (add `--batch` for half price) |
+| `--discussions_scope keywords\|all` | Programmes the discussion finder reads: `keywords` (default) = those with a search-term match; `all` = every programme |
 
 ### `--test` step options
 
@@ -328,7 +331,8 @@ Open it from Python (`sqlite3`, `pandas.read_sql`), R, DuckDB, or the free [DB B
 | `windows` | broadcast window | `window_id` (`"<date> <start time> <channel>"`), `broadcast_date`, `start_time`, `end_time`, `channel_name`, `program_title`, `duration_min`, `n_turns`, `speakers`, `content_mix`, `stitched_dialogue`, `diarized_dialogue`, `keyword_hits`, `keyword_turns`, `keyword_terms` |
 | `turns` | speaker turn | `turn_id`, `window_id`, `turn_index` (reading order in the window), `broadcast_date`, `broadcast_time`, `channel_name`, `program_title`, `speaker` (as the window shows it), `speaker_raw` (as the model labelled the turn), `role`, `speaker_type`, `content`, `confidence`, `verification_score`, `block_status`, `note`, `text`, `group_id`, `keyword_hits`, `keyword_terms` |
 | `runs` | pipeline run that paid for model calls | `model`, `thinking_level`, `batch`, `chunk_minutes`, `lead_in_minutes`, `prompt_file`, `prompt_sha256`, `input_tokens`, `output_tokens` (incl. thinking), `cost_usd`, `finished_at` |
-| `meta` | setting | `schema_version`, `source_file`, `written_at`, `pipeline_commit`, `keyword_file`, `keyword_file_sha256`, `keyword_terms` |
+| `discussions` | discussion (or headlines / filler segment) in a programme the finder read | `discussion_id`, `window_id`, `seg_index`, `kind`, `start_turn`, `end_turn` (turns.turn_index, inclusive), `start_time`, `words`, `est_minutes`, `title`, `trigger`, `continues`, `relation`, `model_relation`, `via_proxy`, `stands_in_for`, `adjacent_topic`, `confidence`, `review_flag`, `naming_test`, `quotes_verified`, `evidence`, `reasoning`, `keyword_hits`, `keyword_terms`. Present once the [discussion finder](#discussions) has run |
+| `meta` | setting | `schema_version`, `source_file`, `written_at`, `pipeline_commit`, `keyword_file`, `keyword_file_sha256`, `keyword_terms`, and after the discussion finder `discussions_model`, `discussions_definitions_sha256`, `discussions_scope`, `discussions_programmes`, `discussions_cost_usd` |
 
 #### Keyword columns
 
@@ -345,6 +349,39 @@ the longest term wins (`Shia's` counts once). See [utils/keywords.py](utils/keyw
   (NULL), never 0.
 - They find what is **said**. A passage about Muslims that names none of the terms (a crime
   attributed to a religion without naming it) has `keyword_hits = 0`.
+
+#### Discussions
+
+The keyword columns find words; the **discussion finder** ([pipeline/discussions.py](pipeline/discussions.py))
+finds the **discussions** about Muslims or Islam, including ones that never use a listed term. It runs
+after export, by default only on programmes with a keyword match (`--discussions_scope all` reads
+every programme):
+
+1. **Boundaries:** one call reads a whole programme and returns where each discussion starts. A
+   discussion runs from where its topic is raised (the host's set-up, the newsreader's lead-in) to
+   where the programme moves on, so it keeps the context of why it happened.
+2. **Relation:** one call per discussion classifies it as `direct`, `passing`, `reference` or `none`
+   under [config/discussion_definitions.md](config/discussion_definitions.md), with verbatim evidence.
+3. **Checks in code:** `direct` and `passing` need Muslims or Islam **named** in an evidence quote.
+   A `passing` verdict without that becomes `none`, unless it rests on a stand-in for the group
+   ("passing by proxy"). Every `reference` and every passing-by-proxy verdict gets a `review_flag`
+   for a person to check: in the pilot about 1 in 60 segments, and 3 of 7 flagged were wrong.
+
+The results file gets the `discussions` table (turn ranges, not text: join on `turns`), and
+`<name>_discussions.xlsx` is written beside it with `related`, `flagged`, `programmes` and
+`all_segments` sheets. Model answers are cached under `<data folder>/cache/discussions/<name>/`, each
+tagged with the definitions section it used: after editing the definitions, `--discussions_only`
+redoes only the step that depends on the changed section. In the December pilot it cost about
+$0.03–0.06 per programme in realtime; `--batch` halves that.
+
+```sql
+-- Discussions about Muslims or Islam, with their text
+SELECT d.window_id, d.title, d.relation, d.review_flag, group_concat(t.text, ' ') AS text
+FROM discussions d JOIN turns t
+  ON t.window_id = d.window_id AND t.turn_index BETWEEN d.start_turn AND d.end_turn
+WHERE d.relation IN ('direct', 'passing', 'reference')
+GROUP BY d.discussion_id ORDER BY d.window_id, d.seg_index;
+```
 
 ```sql
 -- Programmes that mention the terms, most mentions first

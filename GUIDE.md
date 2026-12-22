@@ -397,6 +397,14 @@ Speaker labels are Gemini's best judgement, not a guarantee. For anything you'll
 
 **Finding programmes about Muslims or Islam:** filter `keyword_hits` to above 0 (on the `turns` sheet, `Keyword Hits`). The terms are the list in `config\muslim_filters.txt`, the same search used on Critical Mention. These columns only find the words themselves: a story about Muslims that never uses one of the terms shows 0. If you change the list, run `python main.py --filename <name> --export_only` to recount. It takes a minute and costs nothing.
 
+**Finding the discussions about Muslims or Islam:** after labelling the speakers, the pipeline reads every programme with a keyword match and splits it into whole discussions, from where a topic is raised to where the programme moves on. It then decides how each discussion relates to Muslims or Islam: **direct** (they are a subject), **passing** (mentioned as an aside), **reference** (not named, but the discussion is about them by implication, e.g. a crime blamed on "Pakistani men"), or **none**. The rules it follows are written out in `config\discussion_definitions.md`. Open **`<name>_discussions.xlsx`**:
+
+- `related`: every discussion judged direct, passing or reference, with the quotes it rests on and its transcript.
+- `flagged`: the ones to **check by hand** before counting them: every "reference" and every aside by proxy. Gemini is not reliable on these on its own.
+- `programmes`: one row per programme, with how many discussions of each kind it had.
+
+To run only this step on results you already have (for example after editing the definitions), use `python main.py --filename <name> --discussions_only` (add `--batch` for half price). To skip it, add `--no_discussions`.
+
 ---
 
 ## A complete example, start to finish

@@ -231,3 +231,20 @@ VERIFICATION_CONCURRENCY = 5              # max simultaneous in-flight LLM reque
 VERIFICATION_MAX_RETRIES = 5             # retry attempts per dialogue on failure
 VERIFICATION_BACKOFF_BASE = 2            # exponential backoff base (seconds)
 VERIFICATION_BACKOFF_CAP = 60            # max backoff sleep (seconds)
+
+
+# --------------------------------------------------------------------------------------- #
+# Discussion finder (pipeline/discussions.py)
+# --------------------------------------------------------------------------------------- #
+# Runs after export: splits each selected programme into whole discussions (step 1, one call
+# per programme), then classifies each discussion's relation to Muslims and Islam under
+# config/discussion_definitions.md (step 2, one call per discussion). Piloted on 20 December
+# programmes for $1.93 (eval/discussions_pilot.py). By default it runs only on programmes
+# with a keyword match (user decision 2026-12-22); --discussions_scope all covers every one.
+DISCUSSIONS_SCOPE = "keywords"         # "keywords" (default) or "all"
+DISCUSSIONS_THINKING_LEVEL = "MEDIUM"  # temperature is left at the Gemini 3 default (1.0)
+DISCUSSIONS_CONCURRENCY = 8            # realtime mode: simultaneous in-flight requests
+DISCUSSIONS_MAX_RETRIES = 4            # realtime mode: attempts per call
+DISCUSSIONS_REQUEST_TIMEOUT = 600      # seconds; step 1 reads a whole programme (up to ~180k tokens)
+DISCUSSIONS_SEGMENT_MAX_OUTPUT_TOKENS = 65536
+DISCUSSIONS_CLASSIFY_MAX_OUTPUT_TOKENS = 8192

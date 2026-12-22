@@ -18,6 +18,7 @@ from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
 from utils.gemini_calls import cost_usd
+from pipeline.discussions import DiscussionFinder
 from utils.keywords import KeywordMatcher, load_matcher
 from utils.results_db import window_key, write_results_db
 from config.paths import INPUT_DIR, OUTPUT_DIR
@@ -28,6 +29,7 @@ from config.constants import (
     VERIFICATION_CONFIDENCE_THRESHOLD,
     WINDOW_MAX_MINUTES,
     WINDOW_CONTEXT_MINUTES,
+    DISCUSSIONS_SCOPE,
 )
 
 logger = get_logger(__name__)
@@ -42,7 +44,8 @@ class DiarizationPipeline:
 
     def __init__(self, filename: str, limit: int = None, stop_after: str = None,
                  engine: str = "window", batch: bool = False, verify: bool = False,
-                 xlsx: bool = True):
+                 xlsx: bool = True, discussions: bool = True,
+                 discussions_scope: str = DISCUSSIONS_SCOPE):
         self.filename = filename
         self.limit = limit
         self.stop_after = stop_after
@@ -50,6 +53,8 @@ class DiarizationPipeline:
         self.batch = batch        # window engine: use the Gemini Batch API (half price)
         self.verify = verify      # window engine: also run the low-confidence verifier
         self.xlsx = xlsx          # also write the Excel workbook next to the SQLite results
+        self.discussions = discussions              # run the discussion finder after export
+        self.discussions_scope = discussions_scope  # "keywords" (default) or "all"
         self.run_info = {"engine": engine, "model": os.getenv("GEMINI_MODEL")}
         self.file = os.path.join(INPUT_DIR, f"{self.filename}.csv")
         db_name = f"{self.filename}_limit_{limit}.db" if limit else f"{self.filename}.db"
@@ -215,6 +220,8 @@ class DiarizationPipeline:
             print("\n[STEP 10] Exporting results")
             self._record_run()
             self._export()
+            if self.discussions:
+                self._find_discussions("[STEP 11]")
 
             # Pipeline cost summary
             self._log_pipeline_cost_summary()
@@ -269,6 +276,8 @@ class DiarizationPipeline:
             print("\n[STEP 7] Exporting results")
             self._record_run()
             self._export()
+            if self.discussions:
+                self._find_discussions("[STEP 8]")
             self._log_pipeline_cost_summary()
         except Exception as e:
             logger.error(f"Diarization Pipeline failed: {e}", exc_info=True)
@@ -462,6 +471,57 @@ class DiarizationPipeline:
             "cost_usd": sum(c for _, _, c in self.stage_costs.values()),
         })
 
+    # ------------------------------------------------------------------ #
+    # Discussion finder
+    # ------------------------------------------------------------------ #
+    def _results_name(self) -> str:
+        return f"{self.filename}_limit_{self.limit}" if self.limit else self.filename
+
+    def _discussion_finder(self) -> DiscussionFinder:
+        name = self._results_name()
+        return DiscussionFinder(os.path.join(OUTPUT_DIR, f"{name}.sqlite"),
+                                DiscussionFinder.default_cache_dir(name),
+                                batch=self.batch, scope=self.discussions_scope)
+
+    def _discussions_xlsx(self):
+        return (os.path.join(OUTPUT_DIR, f"{self._results_name()}_discussions.xlsx")
+                if self.xlsx else None)
+
+    def _find_discussions(self, label: str = "[DISCUSSIONS]"):
+        """Find the discussions about Muslims or Islam (pipeline/discussions.py) in the
+        results file just written, and add them to it."""
+        print(f"\n{label} Discussion finder ({self.discussions_scope} scope)")
+        finder = self._discussion_finder()
+        summary = finder.run()
+        run = None
+        if finder.total_input_tokens or finder.total_output_tokens:
+            run = {
+                "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "engine": "discussions", "model": finder.model,
+                "thinking_level": finder.thinking_level, "batch": int(self.batch),
+                "prompt_file": "config/discussion_definitions.md",
+                "prompt_sha256": finder.definitions_sha,
+                "input_tokens": finder.total_input_tokens,
+                "output_tokens": finder.total_output_tokens, "cost_usd": finder.cost(),
+                "note": f"{summary['programmes']} programme(s), {self.discussions_scope} scope, "
+                        f"{summary['failed']} failed call(s)",
+            }
+            self.db.record_run(run)      # later exports carry it into the results file
+            self.stage_costs["discussions"] = (finder.total_input_tokens,
+                                               finder.total_output_tokens, finder.cost())
+        written = finder.write(self._discussions_xlsx(), run=run)
+        if written.get("programmes"):
+            print(f"  Discussions: {written['related']} related of {written['segments']} "
+                  f"segment(s) in {written['programmes']} programme(s)")
+
+    def discussions_only(self):
+        """Run only the discussion finder, on the results file an earlier run wrote."""
+        if not self.db_existed:
+            os.remove(self.db.db_path)
+            raise FileNotFoundError(f"No working database {self.db.db_path}: run the pipeline first")
+        self._find_discussions()
+        self._log_pipeline_cost_summary()
+
     def export_only(self):
         """Rebuild the windows and write the results again from the working database,
         without calling any model (e.g. after an export format change)."""
@@ -489,6 +549,11 @@ class DiarizationPipeline:
         written = write_results_db(self.db.db_path, results_path,
                                    source_file=os.path.basename(self.file), matcher=matcher)
         print(f"  Saved: {results_path}")
+        # The results file was rewritten from scratch: put back the discussions found so far
+        # (from the finder's cache; no model is called).
+        finder = self._discussion_finder()
+        if os.path.isdir(finder.cache_dir):
+            finder.write(self._discussions_xlsx())
         if not self.xlsx:
             return
 

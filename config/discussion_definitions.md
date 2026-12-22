@@ -1,8 +1,9 @@
 # Working definitions: discussions and their relation to Muslims and Islam
 
 DRAFT for the pilot (2026-12-22). Two points are ruled (marked "client ruling"); the rest is
-not yet agreed. Edit this file and rerun
-`python -m eval.discussions_pilot classify` to apply changes; step 1 does not need rerunning.
+not yet agreed. The discussion finder (`pipeline/discussions.py`) reads this file on every run. After
+editing it, run `python main.py --filename <name> --discussions_only`: only the step whose
+section changed is redone (section 1 = boundaries; sections 2 and 3 = classification).
 
 ## 1. What a discussion is
 
