@@ -279,6 +279,8 @@ The `--filename` argument should be the name of your CSV file **without** the `.
 | `--engine window\|legacy` | `window` (default): see [Window engine](#window-engine-default---engine-window). `legacy`: the five-stage pipeline |
 | `--batch` | Window engine: one Gemini Batch API job at half price; rerun to resume |
 | `--verify` | Window engine: also re-check turns below `VERIFICATION_CONFIDENCE_THRESHOLD` |
+| `--export_only` | Rebuild the windows and write the outputs again from the existing working database, without calling Gemini |
+| `--no_xlsx` | Write only the SQLite results file, not the Excel workbook |
 
 ### `--test` step options
 
@@ -298,11 +300,56 @@ python main.py --filename "my_export" --limit 50 --engine legacy --test relevanc
 
 ## Output
 
-A `.xlsx` file is written to `data/output/`. Sheet `windows` has one row per broadcast window; sheet `turns` has one row per speaker turn (speaker, role, speaker type, content label, confidence, block status), which is the easiest place to filter. A window is formed by merging consecutive grouped transcript blocks whose broadcast times are within `GROUP_MAX_MINUTES` of each other.
+Two files are written to `data/output/`:
+
+- **`<filename>.sqlite`: the results.** Full text with nothing cut off, stable IDs, and a record of how the data was made. Use this for analysis and for combining months.
+- **`<filename>_dialogues.xlsx`: a copy for reading** (skip it with `--no_xlsx`). Excel cuts any cell off at 32,767 characters, and most whole-programme windows are longer than that, so `diarized_dialogue` and `stitched_dialogue` on its `windows` sheet are often truncated; its `turns` sheet is complete. A sheet also stops at 1,048,576 rows, about four months of turns.
+
+The working database in the project folder (`<filename>.db`) is pipeline state, not a deliverable: its layout changes with the pipeline and every rerun writes to it.
+
+A window is formed by merging consecutive grouped transcript blocks whose broadcast times are within `GROUP_MAX_MINUTES` of each other.
+
+### The SQLite results file
+
+Open it from Python (`sqlite3`, `pandas.read_sql`), R, DuckDB, or the free [DB Browser for SQLite](https://sqlitebrowser.org/) app. Tables (layout version in `meta.schema_version`, currently 1; see [utils/results_db.py](utils/results_db.py)):
+
+| Table | One row per | Key columns |
+|---|---|---|
+| `windows` | broadcast window | `window_id` (`"<date> <start time> <channel>"`), `broadcast_date`, `start_time`, `end_time`, `channel_name`, `program_title`, `duration_min`, `n_turns`, `speakers`, `content_mix`, `stitched_dialogue`, `diarized_dialogue` |
+| `turns` | speaker turn | `turn_id`, `window_id`, `turn_index` (reading order in the window), `broadcast_date`, `broadcast_time`, `channel_name`, `program_title`, `speaker` (as the window shows it), `speaker_raw` (as the model labelled the turn), `role`, `speaker_type`, `content`, `confidence`, `verification_score`, `block_status`, `note`, `text`, `group_id` |
+| `runs` | pipeline run that paid for model calls | `model`, `thinking_level`, `batch`, `chunk_minutes`, `lead_in_minutes`, `prompt_file`, `prompt_sha256`, `input_tokens`, `output_tokens` (incl. thinking), `cost_usd`, `finished_at` |
+| `meta` | setting | `schema_version`, `source_file`, `written_at`, `pipeline_commit` |
+
+```sql
+-- Who spoke most in news, by channel
+SELECT channel_name, speaker, count(*) AS turns
+FROM turns WHERE content = 'news'
+GROUP BY 1, 2 ORDER BY turns DESC LIMIT 20;
+
+-- One programme in reading order
+SELECT speaker, content, text FROM turns
+WHERE window_id = '2026-12-11 06:00:00 BBCR5L (BBC)' ORDER BY turn_index;
+```
+
+IDs never depend on row order, so monthly files combine into one without clashes:
+
+```sql
+-- start the year file as a copy of its first month's file, then once per further month:
+ATTACH 'critical_mention_2026-12.sqlite' AS m;
+INSERT INTO windows SELECT * FROM m.windows;
+INSERT INTO turns   SELECT * FROM m.turns;
+INSERT INTO runs (finished_at, engine, model, thinking_level, batch, chunk_minutes, lead_in_minutes,
+                  prompt_file, prompt_sha256, input_tokens, output_tokens, cost_usd, note)
+  SELECT finished_at, engine, model, thinking_level, batch, chunk_minutes, lead_in_minutes,
+         prompt_file, prompt_sha256, input_tokens, output_tokens, cost_usd, note FROM m.runs;
+DETACH m;
+```
+
+### Excel columns (`windows` sheet)
 
 | Column | Description |
 |--------|-------------|
-| `window_id` | Auto-incremented unique identifier for the window |
+| `window_id` | Row number for the window in this workbook (the SQLite file has stable IDs) |
 | `program_title` | Most frequent program title among all groups in the window |
 | `channel_name` | Broadcast channel |
 | `broadcast_date` | Date of the broadcast |
@@ -314,7 +361,7 @@ A `.xlsx` file is written to `data/output/`. Sheet `windows` has one row per bro
 | `stitched_dialogue` | Full dialogue text, grouped by transcript block with timestamps |
 | `diarized_dialogue` | Speaker-labelled dialogue; consecutive turns from the same speaker are merged under one heading |
 
-If `--limit` was used, the output filename will include the limit value (e.g. `my_export_limit_50_dialogues.xlsx`) so test runs do not overwrite full runs.
+If `--limit` was used, the output filenames include the limit value (e.g. `my_export_limit_50.sqlite`, `my_export_limit_50_dialogues.xlsx`) so test runs do not overwrite full runs.
 
 ---
 

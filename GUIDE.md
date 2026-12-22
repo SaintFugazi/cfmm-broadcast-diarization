@@ -359,10 +359,14 @@ It won't start the diarization if any programme slot came back completely empty,
 
 ## Part 5: Read the results
 
-The spreadsheet is saved in **`data\output`**, named after your CSV:
+Two files are saved in **`data\output`**, named after your CSV:
 
-- a full run: `critical_mention_2026-12-11_dialogues.xlsx`
-- a test run with `--limit 50`: `critical_mention_2026-12-11_limit_50_dialogues.xlsx` (so tests never overwrite real runs)
+- `critical_mention_2026-12-11_dialogues.xlsx`: **the spreadsheet**, for reading in Excel.
+- `critical_mention_2026-12-11.sqlite`: **the complete results**, for analysis. It's a database file; open it with the free app [DB Browser for SQLite](https://sqlitebrowser.org/) or from Python or R.
+
+A test run with `--limit 50` adds `_limit_50` to both names, so tests never overwrite real runs.
+
+**Why two files?** Excel can hold at most 32,767 characters in one cell, and most whole programmes are longer than that. Excel silently cuts the rest off, so the `diarized_dialogue` column below is often incomplete. The spreadsheet's second sheet, `turns`, has every turn in full, one row each, and so does the `.sqlite` file. Use the `.sqlite` file for anything you'll count or quote.
 
 Open it in Excel. **Each row is one stretch of one programme** (a "window"), e.g. GB News from 10:40 to 10:49. The columns:
 

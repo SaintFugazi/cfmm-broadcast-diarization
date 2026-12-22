@@ -166,6 +166,38 @@ class DatabaseManager:
                 cursor.execute('ALTER TABLE final ADD COLUMN content_mix TEXT')
                 conn.commit()
 
+            # Which turns make up each export window, in reading order, with the speaker
+            # label as the window shows it (rebuilt with `final`).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS final_turns (
+                    window_id   INTEGER NOT NULL,
+                    dialogue_id TEXT NOT NULL,
+                    turn_index  INTEGER NOT NULL,
+                    speaker     TEXT
+                )
+            """)
+
+            # One row per pipeline run that paid for model calls: what produced the data.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    finished_at     TEXT NOT NULL,
+                    engine          TEXT,
+                    model           TEXT,
+                    thinking_level  TEXT,
+                    batch           INTEGER,
+                    chunk_minutes   INTEGER,
+                    lead_in_minutes INTEGER,
+                    prompt_file     TEXT,
+                    prompt_sha256   TEXT,
+                    input_tokens    INTEGER,
+                    output_tokens   INTEGER,
+                    cost_usd        REAL,
+                    note            TEXT
+                )
+            """)
+            conn.commit()
+
     def insert_grouped(self, transcript_data: List[Dict[str, str]]) -> None:
         """Insert grouped data"""
         with self.get_connection() as conn:
@@ -501,6 +533,7 @@ class DatabaseManager:
         """
         with self.get_connection() as conn:
             conn.execute("DELETE FROM final")
+            conn.execute("DELETE FROM final_turns")
 
             groups = conn.execute("""
                 SELECT DISTINCT g.group_id, g.broadcast_date, g.channel_name,
@@ -517,11 +550,12 @@ class DatabaseManager:
 
             dialogues_by_group = defaultdict(list)
             for row in conn.execute("""
-                SELECT group_id, speaker, dialogue, order_index, content
+                SELECT dialogue_id, group_id, speaker, dialogue, order_index, content
                 FROM dialogues
                 ORDER BY group_id, order_index
             """):
                 dialogues_by_group[row["group_id"]].append({
+                    "dialogue_id": row["dialogue_id"],
                     "speaker": row["speaker"],
                     "dialogue": row["dialogue"],
                     "order_index": row["order_index"],
@@ -636,7 +670,7 @@ class DatabaseManager:
                     for label, n in content_words.most_common()
                 ) if total_words else None
 
-                conn.execute("""
+                cur = conn.execute("""
                     INSERT INTO final (program_title, channel_name, broadcast_date, broadcast_time,
                                        duration_min, n_segments, speakers, stitched_dialogue,
                                        diarized_dialogue, content_mix)
@@ -644,6 +678,11 @@ class DatabaseManager:
                 """, (program_title, channel_name, broadcast_date, broadcast_time,
                       duration_min, n_segments, speakers, stitched_dialogue, diarized_dialogue,
                       content_mix))
+                conn.executemany(
+                    "INSERT INTO final_turns (window_id, dialogue_id, turn_index, speaker) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(cur.lastrowid, d["dialogue_id"], i, d["speaker"])
+                     for i, d in enumerate(all_dialogues)])
 
             conn.commit()
             if estimated_ends:
@@ -651,6 +690,16 @@ class DatabaseManager:
                                f"broadcast_end_time. Rerun the grouping step (main.py --test group) "
                                f"to fill in the real end times.")
             logger.info(f"Built final table with {len(windows)} window(s).")
+
+    def record_run(self, run: Dict[str, Any]) -> None:
+        """Append one row to `runs` (keys are its column names; missing ones stay NULL)."""
+        cols = [c for c in ("finished_at", "engine", "model", "thinking_level", "batch",
+                            "chunk_minutes", "lead_in_minutes", "prompt_file", "prompt_sha256",
+                            "input_tokens", "output_tokens", "cost_usd", "note") if c in run]
+        with self.get_connection() as conn:
+            conn.execute(f"INSERT INTO runs ({', '.join(cols)}) "
+                         f"VALUES ({', '.join('?' * len(cols))})", [run[c] for c in cols])
+            conn.commit()
 
     def get_final_export(self) -> List[Dict]:
         """Return all rows from the final table ordered chronologically."""

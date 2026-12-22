@@ -47,6 +47,18 @@ if __name__ == "__main__":
         help="window engine: also re-check low-confidence turns (legacy verifier)"
     )
 
+    parser.add_argument(
+        "--export_only",
+        action="store_true",
+        help="rebuild the windows and write the results again from the existing working "
+             "database, without calling any model"
+    )
+    parser.add_argument(
+        "--no_xlsx",
+        action="store_true",
+        help="write only the SQLite results file (data/output/<filename>.sqlite), not Excel"
+    )
+
     args = parser.parse_args()
     if args.engine == "legacy" and (args.batch or args.verify):
         parser.error("--batch and --verify need --engine window")
@@ -55,6 +67,10 @@ if __name__ == "__main__":
                      "(the other steps belong to --engine legacy)")
 
     diarize = DiarizationPipeline(str(args.filename), limit=args.limit, stop_after=args.test,
-                                  engine=args.engine, batch=args.batch, verify=args.verify)
+                                  engine=args.engine, batch=args.batch, verify=args.verify,
+                                  xlsx=not args.no_xlsx)
 
-    diarize.run()
+    if args.export_only:
+        diarize.export_only()
+    else:
+        diarize.run()

@@ -1,4 +1,7 @@
+import hashlib
 import os
+from datetime import datetime, timezone
+
 import pandas as pd
 
 from .group import GroupTranscript
@@ -8,18 +11,21 @@ from .segmentation import SegmentationAgent, IndexedSegmentationAgent
 from .attribution import AttributionAgent
 from .verify import VerificationAgent
 from .count import TokenCounter
-from .window_diarize import WindowDiarizationAgent
+from .window_diarize import WindowDiarizationAgent, PROMPT_PATH as WINDOW_PROMPT_PATH
 from .windowing import needs_punctuation
 
 from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
 from utils.gemini_calls import cost_usd
+from utils.results_db import write_results_db
 from config.constants import (
     RowStatus,
     COUNT_OVER,
     PunctuationSource,
     VERIFICATION_CONFIDENCE_THRESHOLD,
+    WINDOW_MAX_MINUTES,
+    WINDOW_CONTEXT_MINUTES,
 )
 
 logger = get_logger(__name__)
@@ -31,15 +37,19 @@ class DiarizationPipeline:
     """Main Diarization Orchestration"""
 
     def __init__(self, filename: str, limit: int = None, stop_after: str = None,
-                 engine: str = "window", batch: bool = False, verify: bool = False):
+                 engine: str = "window", batch: bool = False, verify: bool = False,
+                 xlsx: bool = True):
         self.filename = filename
         self.limit = limit
         self.stop_after = stop_after
         self.engine = engine
         self.batch = batch        # window engine: use the Gemini Batch API (half price)
         self.verify = verify      # window engine: also run the low-confidence verifier
+        self.xlsx = xlsx          # also write the Excel workbook next to the SQLite results
+        self.run_info = {"engine": engine, "model": os.getenv("GEMINI_MODEL")}
         self.file = f"data/input/{self.filename}.csv"
         db_name = f"{self.filename}_limit_{limit}.db" if limit else f"{self.filename}.db"
+        self.db_existed = os.path.exists(db_name)   # opening the manager creates the file
         self.db = DatabaseManager(db_name)
 
         # Cost tracking across all LLM stages
@@ -198,7 +208,8 @@ class DiarizationPipeline:
             self._stitch_boundaries()
 
             # Step 10: Export
-            print("\n[STEP 10] Exporting dialogues to Excel")
+            print("\n[STEP 10] Exporting results")
+            self._record_run()
             self._export()
 
             # Pipeline cost summary
@@ -232,6 +243,11 @@ class DiarizationPipeline:
 
             print("\n[STEP 4] Window Diarization")
             agent = WindowDiarizationAgent(self.db, batch=self.batch)
+            self.run_info.update(model=agent.settings.model,
+                                 thinking_level=agent.settings.thinking_level,
+                                 batch=int(self.batch), chunk_minutes=WINDOW_MAX_MINUTES,
+                                 lead_in_minutes=WINDOW_CONTEXT_MINUTES,
+                                 prompt_file=WINDOW_PROMPT_PATH)
             agent.diarize()
             self._accumulate_costs("window_diarization", agent)
             if self._should_stop("attribution"):
@@ -246,7 +262,8 @@ class DiarizationPipeline:
             print("\n[STEP 6] Cross-Group Boundary Stitching")
             self._stitch_boundaries()
 
-            print("\n[STEP 7] Exporting dialogues to Excel")
+            print("\n[STEP 7] Exporting results")
+            self._record_run()
             self._export()
             self._log_pipeline_cost_summary()
         except Exception as e:
@@ -391,8 +408,36 @@ class DiarizationPipeline:
 
         logger.info(f"Boundary stitching complete: {merged} merge(s) applied.")
 
+    def _record_run(self):
+        """Log what this run paid for, so the results file says how its data was made."""
+        if not self.stage_costs:
+            return
+        prompt = self.run_info.get("prompt_file")
+        sha = None
+        if prompt and os.path.exists(prompt):
+            with open(prompt, "rb") as f:
+                sha = hashlib.sha256(f.read()).hexdigest()
+        self.db.record_run({
+            **self.run_info,
+            "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "prompt_sha256": sha,
+            "input_tokens": self.total_input_tokens,
+            "output_tokens": self.total_output_tokens,
+            "cost_usd": sum(c for _, _, c in self.stage_costs.values()),
+        })
+
+    def export_only(self):
+        """Rebuild the windows and write the results again from the working database,
+        without calling any model (e.g. after an export format change)."""
+        if not self.db_existed:
+            os.remove(self.db.db_path)
+            raise FileNotFoundError(f"No working database {self.db.db_path}: run the pipeline first")
+        print("\n[EXPORT ONLY] Rebuilding windows and writing results")
+        self._export()
+
     def _export(self):
-        """Build the windowed final table and export it to Excel."""
+        """Build the windowed final table and write the results: always the SQLite file
+        (full text, stable IDs), plus the Excel workbook unless xlsx=False."""
         self.db.build_final_table()
         rows = self.db.get_final_export()
         if not rows:
@@ -401,6 +446,12 @@ class DiarizationPipeline:
 
         os.makedirs("data/output", exist_ok=True)
         suffix = f"_limit_{self.limit}" if self.limit else ""
+        results_path = f"data/output/{self.filename}{suffix}.sqlite"
+        write_results_db(self.db.db_path, results_path, source_file=self.file)
+        print(f"  Saved: {results_path}")
+        if not self.xlsx:
+            return
+
         out_path = f"data/output/{self.filename}{suffix}_dialogues.xlsx"
 
         df = pd.DataFrame(rows)
@@ -412,7 +463,8 @@ class DiarizationPipeline:
                           .apply(lambda c: c.str.len()).max(axis=1) > 32767).sum())
         if long_cells:
             logger.warning(f"{long_cells} window(s) exceed Excel's 32,767-character cell limit; "
-                           f"Excel will cut them off. Use the 'turns' sheet for full text.")
+                           f"Excel will cut them off. The .sqlite file and the 'turns' sheet "
+                           f"have the full text.")
         logger.info(f"Exported {len(df)} window(s) and {len(turns)} turn(s) to {out_path}")
         print(f"  Saved: {out_path}")
 
