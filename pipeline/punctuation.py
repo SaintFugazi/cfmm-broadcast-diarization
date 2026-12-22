@@ -1,7 +1,6 @@
 import os
 import asyncio
 
-from google import genai
 from google.genai import types
 
 from utils.progress import gather_with_progress
@@ -15,6 +14,7 @@ from utils.rate_limit import (
 )
 
 from utils.local_punctuation import restore_punctuation
+from utils.gemini_client import make_client
 from utils.logger import get_logger
 from utils.prompt_loader import load_prompt
 from config.constants import RowStatus, BlockStatus, PunctuationSource
@@ -44,7 +44,7 @@ class PunctuationRestoration:
     def __init__(self, db_manager, df):
         self.db = db_manager
         self.df = df
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        self.client = make_client()
         self.model = os.getenv("GEMINI_MODEL")
 
         prompt = load_prompt(PROMPT_PATH)

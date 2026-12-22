@@ -302,12 +302,11 @@ The first time, do these small runs in order, and only start the full year once 
 
 1. **Load** the CSV and keep only the scheduled news programmes.
 2. **Group** the transcript, which arrives in 1-minute pieces, into 5-minute blocks.
-3. **Filter**: Gemini drops anything that isn't news, such as adverts-only blocks, sport or weather.
-4. **Punctuate**: Gemini adds full stops, commas and capital letters.
-5. **Split**: Gemini marks every point where the speaker changes.
-6. **Name**: Gemini labels each turn with a speaker (e.g. `Paul Birch`, `Host`, `Clip - Andy Burnham`) and a confidence score.
-7. **Double-check**: Gemini re-checks the turns it was least sure about.
-8. **Join and export**: the blocks are joined back into whole programmes and saved as an Excel file.
+3. **Punctuate if needed**: most transcripts now arrive with full stops and capitals already. Only blocks without them are sent to Gemini to be punctuated.
+4. **Split and name**: for each 5-minute block, Gemini marks every point where the speaker changes and labels each turn with a speaker (e.g. `Paul Birch`, `Host`, `Clip - Andy Burnham`), a confidence score and a content type (`news`, `advert`, `promo`, `weather`, `sport` or `other`). It is also shown the previous 30 minutes, so it can recognise people introduced earlier. The words themselves are copied exactly from the transcript, never rewritten.
+5. **Join and export**: the blocks are joined back into whole programmes and saved as an Excel file.
+
+Nothing is thrown away: adverts, weather and sport are kept and tagged, so you can filter them out in Excel. (An older version of the pipeline, which deleted non-news and had Gemini rewrite each turn, is still available with `--engine legacy`.)
 
 ### 4.1 Always do a small test run first
 
@@ -332,7 +331,13 @@ You'll see progress bars for each step. At the end, it prints a cost summary and
 
 ### 4.3 How much does it cost?
 
-The pipeline pays Gemini per use. As a rough guide from a real test: **one hour of broadcast cost about $0.09**. A full day of all 13 channels is about 4,000 rows, so roughly **$6**. The exact cost is printed at the end of every run.
+The pipeline pays Gemini per use. As a rough guide from a December 2026 test: **one hour of broadcast costs about $0.07**. A full day of all 13 channels is about 4,000 rows (about 67 hours of broadcast), so roughly **$4.60**. The exact cost is printed at the end of every run.
+
+For big jobs such as a whole month, add `--batch`. Google then processes everything as one job at **half price** (about $2.30 a day, or $67 a month), but results can take from minutes to a few hours. If you close the window while it waits, run the same command again and it picks up the same job without paying twice. If Google reports that the whole job failed, the run stops with a message instead of redoing everything at full price; run the same command again to send a new job:
+
+```powershell
+python main.py --filename critical_mention_2026-12 --batch
+```
 
 ### 4.4 If it stops halfway
 
@@ -354,10 +359,14 @@ It won't start the diarization if any programme slot came back completely empty,
 
 ## Part 5: Read the results
 
-The spreadsheet is saved in **`data\output`**, named after your CSV:
+Two files are saved in **`data\output`** (or, if `DIARIZATION_DATA_DIR` is set in your `.env` file, in the `output` folder inside that folder), named after your CSV:
 
-- a full run: `critical_mention_2026-12-11_dialogues.xlsx`
-- a test run with `--limit 50`: `critical_mention_2026-12-11_limit_50_dialogues.xlsx` (so tests never overwrite real runs)
+- `critical_mention_2026-12-11_dialogues.xlsx`: **the spreadsheet**, for reading in Excel.
+- `critical_mention_2026-12-11.sqlite`: **the complete results**, for analysis. It's a database file; open it with the free app [DB Browser for SQLite](https://sqlitebrowser.org/) or from Python or R.
+
+A test run with `--limit 50` adds `_limit_50` to both names, so tests never overwrite real runs.
+
+**Why two files?** Excel can hold at most 32,767 characters in one cell, and most whole programmes are longer than that. Excel silently cuts the rest off, so the `diarized_dialogue` column below is often incomplete. The spreadsheet's second sheet, `turns`, has every turn in full, one row each, and so does the `.sqlite` file. Use the `.sqlite` file for anything you'll count or quote.
 
 Open it in Excel. **Each row is one stretch of one programme** (a "window"), e.g. GB News from 10:40 to 10:49. The columns:
 

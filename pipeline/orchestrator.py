@@ -1,4 +1,7 @@
+import hashlib
 import os
+from datetime import datetime, timezone
+
 import pandas as pd
 
 from .group import GroupTranscript
@@ -8,37 +11,54 @@ from .segmentation import SegmentationAgent, IndexedSegmentationAgent
 from .attribution import AttributionAgent
 from .verify import VerificationAgent
 from .count import TokenCounter
+from .window_diarize import WindowDiarizationAgent, PROMPT_PATH as WINDOW_PROMPT_PATH
+from .windowing import is_blank, needs_punctuation
 
 from utils.db_manager import DatabaseManager
 from utils.logger import get_logger
 from utils.csv_loader import CSVLoader
+from utils.gemini_calls import cost_usd
+from utils.results_db import write_results_db
+from config.paths import INPUT_DIR, OUTPUT_DIR
 from config.constants import (
     RowStatus,
     COUNT_OVER,
-    GEMINI_INPUT_COST_PER_1M,
-    GEMINI_OUTPUT_COST_PER_1M,
+    GROUP_MAX_MINUTES,
     VERIFICATION_CONFIDENCE_THRESHOLD,
+    WINDOW_MAX_MINUTES,
+    WINDOW_CONTEXT_MINUTES,
 )
 
 logger = get_logger(__name__)
 
+STITCH_COMMIT_EVERY = 500   # boundary merges per transaction (see _stitch_boundaries)
+
 STEPS = ["group", "relevance", "punctuation", "count", "segmentation", "attribution"]
+ENGINES = ["legacy", "window"]
 
 class DiarizationPipeline:
     """Main Diarization Orchestration"""
 
-    def __init__(self, filename: str, limit: int = None, stop_after: str = None):
+    def __init__(self, filename: str, limit: int = None, stop_after: str = None,
+                 engine: str = "window", batch: bool = False, verify: bool = False,
+                 xlsx: bool = True):
         self.filename = filename
         self.limit = limit
         self.stop_after = stop_after
-        self.file = f"data/input/{self.filename}.csv"
+        self.engine = engine
+        self.batch = batch        # window engine: use the Gemini Batch API (half price)
+        self.verify = verify      # window engine: also run the low-confidence verifier
+        self.xlsx = xlsx          # also write the Excel workbook next to the SQLite results
+        self.run_info = {"engine": engine, "model": os.getenv("GEMINI_MODEL")}
+        self.file = os.path.join(INPUT_DIR, f"{self.filename}.csv")
         db_name = f"{self.filename}_limit_{limit}.db" if limit else f"{self.filename}.db"
+        self.db_existed = os.path.exists(db_name)   # opening the manager creates the file
         self.db = DatabaseManager(db_name)
 
         # Cost tracking across all LLM stages
         self.total_input_tokens = 0
         self.total_output_tokens = 0
-        self.stage_costs = {}  # {stage_name: (in_tokens, out_tokens)}
+        self.stage_costs = {}  # {stage_name: (in_tokens, out_tokens, cost_usd)}
 
     def _should_stop(self, step: str) -> bool:
         if self.stop_after and self.stop_after == step:
@@ -50,12 +70,19 @@ class DiarizationPipeline:
         """Extract token counts from an agent and accumulate into pipeline totals."""
         in_tokens = getattr(agent, 'total_input_tokens', 0)
         out_tokens = getattr(agent, 'total_output_tokens', 0)
+        if hasattr(agent, "cost"):
+            cost = agent.cost()       # agents that know their own pricing (batch discount)
+        else:
+            cost = cost_usd(os.getenv("GEMINI_MODEL"), {"input": in_tokens, "output": out_tokens})
         self.total_input_tokens += in_tokens
         self.total_output_tokens += out_tokens
-        self.stage_costs[stage_name] = (in_tokens, out_tokens)
+        prev = self.stage_costs.get(stage_name, (0, 0, 0.0))
+        self.stage_costs[stage_name] = (prev[0] + in_tokens, prev[1] + out_tokens, prev[2] + cost)
 
     def run(self):
         """Execute Diarization Pipeline"""
+        if self.engine == "window":
+            return self.run_window()
 
         try:
             logger.info("=" * 60)
@@ -184,7 +211,8 @@ class DiarizationPipeline:
             self._stitch_boundaries()
 
             # Step 10: Export
-            print("\n[STEP 10] Exporting dialogues to Excel")
+            print("\n[STEP 10] Exporting results")
+            self._record_run()
             self._export()
 
             # Pipeline cost summary
@@ -193,6 +221,84 @@ class DiarizationPipeline:
         except Exception as e:
             logger.error(f"Diarization Pipeline failed: {e}", exc_info=True)
             raise
+
+    def run_window(self):
+        """Window engine: group -> punctuation only where missing -> one diarization call per
+        programme chunk (speakers, turns, content labels) -> stitch -> export."""
+        try:
+            logger.info("=" * 60)
+            logger.info(f"DIARIZATION PIPELINE START (window engine, "
+                        f"{'batch' if self.batch else 'realtime'})")
+            logger.info("=" * 60)
+
+            print("\n[STEP 1] Data Ingestion")
+            raw_input = self._ingest_csv()
+
+            print("\n[STEP 2] Grouping of Transcripts")
+            self._group(raw_input)
+            if self._should_stop("group"):
+                return
+
+            print("\n[STEP 3] Punctuation (only groups that arrived unpunctuated)")
+            self._punctuation_gate()
+            if self._should_stop("punctuation"):
+                return
+
+            print("\n[STEP 4] Window Diarization")
+            agent = WindowDiarizationAgent(self.db, batch=self.batch)
+            self.run_info.update(model=agent.settings.model,
+                                 thinking_level=agent.settings.thinking_level,
+                                 batch=int(self.batch), chunk_minutes=WINDOW_MAX_MINUTES,
+                                 lead_in_minutes=WINDOW_CONTEXT_MINUTES,
+                                 prompt_file=WINDOW_PROMPT_PATH)
+            agent.diarize()
+            self._accumulate_costs("window_diarization", agent)
+            if self._should_stop("attribution"):
+                return
+
+            if self.verify:
+                print("\n[STEP 5] Verification/Correction")
+                rows = self.db.get_low_confidence_dialogues(VERIFICATION_CONFIDENCE_THRESHOLD)
+                if rows:
+                    self._verify(rows)
+
+            print("\n[STEP 6] Cross-Group Boundary Stitching")
+            self._stitch_boundaries()
+
+            print("\n[STEP 7] Exporting results")
+            self._record_run()
+            self._export()
+            self._log_pipeline_cost_summary()
+        except Exception as e:
+            logger.error(f"Diarization Pipeline failed: {e}", exc_info=True)
+            raise
+
+    def _punctuation_gate(self):
+        """Mark groups that arrived punctuated as PUNCTUATED (no LLM) and groups with no
+        text as EMPTY (nothing to diarize); send the rest, and earlier failures, to the
+        punctuation agent.
+
+        The local marks are written in one transaction each: one commit per group made a
+        month (10,000 groups) take about ten minutes. Nothing is lost if the run stops
+        before a commit: those groups are still PENDING and the gate runs again."""
+        pending = self.db.get_row_by_status(RowStatus.PENDING, "grouped")
+        to_punctuate, empty, already = [], [], []
+        for row in pending:
+            text = row.get("plain_text") or ""
+            if is_blank(text):
+                empty.append(row["group_id"])
+            elif needs_punctuation(text):
+                to_punctuate.append(row)
+            else:
+                already.append(row["group_id"])
+        self.db.set_status_many(empty, RowStatus.EMPTY)
+        self.db.mark_source_punctuated(already)
+        to_punctuate += self.db.get_row_by_status(RowStatus.FAILED_P, "grouped")
+        logger.info(f"Punctuation gate: {len(already)} group(s) already punctuated, "
+                    f"{len(empty)} with no text (skipped), "
+                    f"{len(to_punctuate)} sent to the LLM")
+        if to_punctuate:
+            self._punctuate(to_punctuate)
 
     def _ingest_csv(self):
         """Load Raw Critical Mention Extract"""
@@ -264,87 +370,149 @@ class DiarizationPipeline:
         groups, if the last dialogue of group N and the first dialogue of group N+1 share the
         same speaker (and neither is UNKNOWN), the latter is appended to the former and deleted.
 
+        Only groups that follow on from each other are stitched: a boundary with more than
+        GROUP_MAX_MINUTES between the two group starts is a break in the broadcast (the export
+        starts a new window there), and the turns either side are different moments even if
+        the speaker label is the same ("Presenter" at 07:55 and at 13:00). Turns with
+        different content labels (news / advert / ...) are not merged either, so the label of
+        the second one is not lost.
+
         Each boundary is stitched at most once, so rerunning or resuming the pipeline does not
         keep pulling turns across it. Attribution numbers a group's turns from 0 and a stitch
         deletes turn 0 of group N+1, so a group whose first remaining turn is not 0 has already
         been stitched (this also holds for databases written before this check existed).
+
+        All reads and writes share one connection, committed every STITCH_COMMIT_EVERY merges
+        (one connection and one commit per merge took over an hour on a month of data). Each
+        merge is an UPDATE and a DELETE in the same transaction, so a crash can only lose
+        whole merges, and the rule above lets the next run carry on from there.
         """
         from itertools import groupby
 
         groups = self.db.get_ordered_groups()
         merged = 0
+        minutes = lambda g: datetime.strptime(g["broadcast_time"], "%H:%M:%S")
 
         key = lambda g: (g["broadcast_date"], g["channel_name"])
-        for _, channel_groups in groupby(groups, key=key):
-            channel_groups = list(channel_groups)
-            for i in range(len(channel_groups) - 1):
-                group_a = channel_groups[i]
-                group_b = channel_groups[i + 1]
+        with self.db.get_connection() as conn:
+            for _, channel_groups in groupby(groups, key=key):
+                channel_groups = list(channel_groups)
+                for i in range(len(channel_groups) - 1):
+                    group_a = channel_groups[i]
+                    group_b = channel_groups[i + 1]
 
-                last_of_a = self.db.get_boundary_dialogue(group_a["group_id"], "last")
-                first_of_b = self.db.get_boundary_dialogue(group_b["group_id"], "first")
+                    gap_min = (minutes(group_b) - minutes(group_a)).total_seconds() / 60
+                    if gap_min > GROUP_MAX_MINUTES:
+                        continue  # a break in the broadcast, not a continuation
 
-                if not last_of_a or not first_of_b:
-                    continue
-                if (first_of_b.get("order_index") or 0) != 0:
-                    continue  # this boundary was stitched on an earlier run
+                    last_of_a = self.db.get_boundary_dialogue(group_a["group_id"], "last", conn)
+                    first_of_b = self.db.get_boundary_dialogue(group_b["group_id"], "first", conn)
 
-                speaker_a = (last_of_a.get("speaker") or "").strip()
-                speaker_b = (first_of_b.get("speaker") or "").strip()
+                    if not last_of_a or not first_of_b:
+                        continue
+                    if (first_of_b.get("order_index") or 0) != 0:
+                        continue  # this boundary was stitched on an earlier run
 
-                if not speaker_a or not speaker_b:
-                    continue
-                if speaker_a.upper() == "UNKNOWN" or speaker_b.upper() == "UNKNOWN":
-                    continue
-                if speaker_a.lower() != speaker_b.lower():
-                    continue
+                    speaker_a = (last_of_a.get("speaker") or "").strip()
+                    speaker_b = (first_of_b.get("speaker") or "").strip()
 
-                merged_text = last_of_a["dialogue"].rstrip() + " " + first_of_b["dialogue"].lstrip()
-                self.db.merge_boundary_dialogues(
-                    last_of_a["dialogue_id"],
-                    first_of_b["dialogue_id"],
-                    merged_text,
-                )
-                merged += 1
-                logger.info(
-                    f"Boundary stitched: [{group_a['broadcast_time']}] -> [{group_b['broadcast_time']}] "
-                    f"speaker='{speaker_a}'"
-                )
+                    if not speaker_a or not speaker_b:
+                        continue
+                    if speaker_a.upper() == "UNKNOWN" or speaker_b.upper() == "UNKNOWN":
+                        continue
+                    if speaker_a.lower() != speaker_b.lower():
+                        continue
+                    if (last_of_a.get("content") or None) != (first_of_b.get("content") or None):
+                        continue
+
+                    merged_text = last_of_a["dialogue"].rstrip() + " " + first_of_b["dialogue"].lstrip()
+                    self.db.merge_boundary_dialogues(
+                        last_of_a["dialogue_id"],
+                        first_of_b["dialogue_id"],
+                        merged_text,
+                        conn,
+                    )
+                    merged += 1
+                    if merged % STITCH_COMMIT_EVERY == 0:
+                        conn.commit()
+                    logger.info(
+                        f"Boundary stitched: [{group_a['broadcast_time']}] -> [{group_b['broadcast_time']}] "
+                        f"speaker='{speaker_a}'"
+                    )
+            conn.commit()
 
         logger.info(f"Boundary stitching complete: {merged} merge(s) applied.")
 
+    def _record_run(self):
+        """Log what this run paid for, so the results file says how its data was made."""
+        if not (self.total_input_tokens or self.total_output_tokens):
+            return      # nothing was sent to a model (e.g. a rerun with nothing left to do)
+        prompt = self.run_info.get("prompt_file")
+        sha = None
+        if prompt and os.path.exists(prompt):
+            with open(prompt, "rb") as f:
+                sha = hashlib.sha256(f.read()).hexdigest()
+        self.db.record_run({
+            **self.run_info,
+            "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "prompt_sha256": sha,
+            "input_tokens": self.total_input_tokens,
+            "output_tokens": self.total_output_tokens,
+            "cost_usd": sum(c for _, _, c in self.stage_costs.values()),
+        })
+
+    def export_only(self):
+        """Rebuild the windows and write the results again from the working database,
+        without calling any model (e.g. after an export format change)."""
+        if not self.db_existed:
+            os.remove(self.db.db_path)
+            raise FileNotFoundError(f"No working database {self.db.db_path}: run the pipeline first")
+        print("\n[EXPORT ONLY] Rebuilding windows and writing results")
+        self._export()
+
     def _export(self):
-        """Build the windowed final table and export it to Excel."""
+        """Build the windowed final table and write the results: always the SQLite file
+        (full text, stable IDs), plus the Excel workbook unless xlsx=False."""
         self.db.build_final_table()
         rows = self.db.get_final_export()
         if not rows:
             logger.info("No windows to export. Skipping.")
             return
 
-        os.makedirs("data/output", exist_ok=True)
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
         suffix = f"_limit_{self.limit}" if self.limit else ""
-        out_path = f"data/output/{self.filename}{suffix}_dialogues.xlsx"
+        results_path = os.path.join(OUTPUT_DIR, f"{self.filename}{suffix}.sqlite")
+        write_results_db(self.db.db_path, results_path, source_file=os.path.basename(self.file))
+        print(f"  Saved: {results_path}")
+        if not self.xlsx:
+            return
+
+        out_path = os.path.join(OUTPUT_DIR, f"{self.filename}{suffix}_dialogues.xlsx")
 
         df = pd.DataFrame(rows)
-        df.to_excel(out_path, index=False)
-        logger.info(f"Exported {len(df)} window(s) to {out_path}")
+        turns = pd.DataFrame(self.db.get_dialogues_export())
+        with pd.ExcelWriter(out_path) as writer:
+            df.to_excel(writer, sheet_name="windows", index=False)
+            turns.to_excel(writer, sheet_name="turns", index=False)
+        long_cells = int((df[["stitched_dialogue", "diarized_dialogue"]].fillna("")
+                          .apply(lambda c: c.str.len()).max(axis=1) > 32767).sum())
+        if long_cells:
+            logger.warning(f"{long_cells} window(s) exceed Excel's 32,767-character cell limit; "
+                           f"Excel will cut them off. The .sqlite file and the 'turns' sheet "
+                           f"have the full text.")
+        logger.info(f"Exported {len(df)} window(s) and {len(turns)} turn(s) to {out_path}")
         print(f"  Saved: {out_path}")
 
     def _log_pipeline_cost_summary(self):
         """Print a complete cost breakdown for the entire pipeline run."""
-        total_input_cost = self.total_input_tokens / 1_000_000 * GEMINI_INPUT_COST_PER_1M
-        total_output_cost = self.total_output_tokens / 1_000_000 * GEMINI_OUTPUT_COST_PER_1M
-        total_cost = total_input_cost + total_output_cost
+        total_cost = sum(c for _, _, c in self.stage_costs.values())
 
         logger.info("")
         logger.info("=" * 60)
         logger.info("PIPELINE COST BREAKDOWN (ALL STAGES)")
         logger.info("=" * 60)
 
-        for stage_name, (in_tokens, out_tokens) in sorted(self.stage_costs.items()):
-            stage_in_cost = in_tokens / 1_000_000 * GEMINI_INPUT_COST_PER_1M
-            stage_out_cost = out_tokens / 1_000_000 * GEMINI_OUTPUT_COST_PER_1M
-            stage_total = stage_in_cost + stage_out_cost
+        for stage_name, (in_tokens, out_tokens, stage_total) in sorted(self.stage_costs.items()):
             logger.info(f"{stage_name.upper()}:")
             logger.info(f"  Input tokens:  {in_tokens:,}")
             logger.info(f"  Output tokens: {out_tokens:,}")
@@ -354,7 +522,5 @@ class DiarizationPipeline:
         logger.info("TOTALS:")
         logger.info(f"  Total input tokens:  {self.total_input_tokens:,}")
         logger.info(f"  Total output tokens: {self.total_output_tokens:,}")
-        logger.info(f"  Input cost:          ${total_input_cost:.6f}")
-        logger.info(f"  Output cost:         ${total_output_cost:.6f}")
         logger.info(f"  TOTAL COST:          ${total_cost:.6f}")
         logger.info("=" * 60)
