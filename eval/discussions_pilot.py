@@ -6,6 +6,9 @@ Reads the SQLite results file (turns in reading order) and writes nothing back t
     python -m eval.discussions_pilot classify    # step 2: relation of each discussion
     python -m eval.discussions_pilot review      # eval/out/discussions_pilot/review.xlsx
     python -m eval.discussions_pilot all
+    python -m eval.discussions_pilot all --set grooming   # a different programme set
+
+Each set writes to its own folder under eval/out/discussions_pilot/.
 
 Step 1 sees one whole programme per call and returns only where each discussion STARTS
 (a turn number). Each discussion runs to the turn before the next one starts, so every
@@ -35,7 +38,8 @@ from utils.keywords import load_matcher
 MODEL = os.getenv("PILOT_MODEL", "gemini-3.1-flash-lite")
 THINKING = os.getenv("PILOT_THINKING", "medium")
 RESULTS = Path(OUTPUT_DIR) / "critical_mention_2026-12.sqlite"
-OUT = Path(REPO_ROOT) / "eval" / "out" / "discussions_pilot"
+OUT_ROOT = Path(REPO_ROOT) / "eval" / "out" / "discussions_pilot"
+OUT = OUT_ROOT              # the first pilot's folder; other sets use OUT_ROOT / <set>
 DEFINITIONS = Path(REPO_ROOT) / "eval" / "discussions" / "definitions.md"
 CONCURRENCY = 8
 WPM = 160          # speaking rate used to estimate minutes from words
@@ -55,6 +59,29 @@ PROGRAMMES = [
     "2026-12-03 00:00:00 LBC FM (LBC)",
     "2026-12-10 06:00:00 GBNUK (GB News)",
 ]
+
+# Second pilot: programmes where grooming, Southport, Rotherham, Bradford or "Pakistani" come up
+# in turns without any keyword hit. Most have no hits at all, so anything related found here is
+# what keywords miss. Southport also tests false positives: that attacker was not Muslim.
+GROOMING = [
+    "2026-12-13 09:30:00 GBNUK (GB News)",
+    "2026-12-09 09:30:00 GBNUK (GB News)",
+    "2026-12-02 07:00:00 LBC FM (LBC)",
+    "2026-12-02 13:00:00 BBCWS (BBC)",
+    "2026-12-04 17:51:00 BBCR5L (BBC)",
+    "2026-12-08 06:00:00 LBC AM (LBC News)",
+    "2026-12-08 06:00:00 ITV1LON (ITV)",
+    "2026-12-08 19:00:00 C4 (Channel 4)",
+    # these two do have keyword hits elsewhere in the programme
+    "2026-12-13 18:00:00 GBNUK (GB News)",
+    "2026-12-10 19:00:00 C4 (Channel 4)",
+]
+SETS = {"first": PROGRAMMES, "grooming": GROOMING}
+
+# Names the naming test accepts on top of the keyword list: Islamist groups and word forms the
+# list does not carry (definitions.md counts a named Islamist group as naming). Pilot-only; the
+# keyword list itself is the user's and stays as supplied.
+NAMING_EXTRA = re.compile(r"\b(hamas|hezbollah|hizbollah|taliban|isis|isil|daesh|islamophobes?)\b", re.I)
 
 RELATIONS = ["direct", "passing", "reference", "none"]
 ADJACENT = ["none", "middle_east_conflict", "terrorism_extremism", "immigration_asylum",
@@ -326,7 +353,8 @@ def review() -> Path:
             verified = all(_norm(e.get("quote")) and _norm(e.get("quote")) in texts.get(e.get("turn"), "")
                            for e in ev) if ev else None
             cont = item.get("continues", -1)
-            named = any(matcher.count(e.get("quote") or "") for e in ev) if matcher and ev else False
+            named = any((matcher and matcher.count(e.get("quote") or ""))
+                        or NAMING_EXTRA.search(e.get("quote") or "") for e in ev)
             rows.append({
                 "programme": wid, "#": k, "kind": item.get("kind"),
                 "turns": f"T{start}-T{end}", "starts": (part[0]["time"] or "")[:5],
@@ -389,7 +417,11 @@ def main() -> None:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("step", choices=["segment", "classify", "review", "all"])
     p.add_argument("--force", action="store_true", help="redo cached results")
+    p.add_argument("--set", choices=list(SETS), default="first", help="which programmes")
     a = p.parse_args()
+    global PROGRAMMES, OUT
+    PROGRAMMES = SETS[a.set]
+    OUT = OUT_ROOT if a.set == "first" else OUT_ROOT / a.set
     if a.step in ("segment", "all"):
         asyncio.run(run_segment(a.force))
     if a.step in ("classify", "all"):
