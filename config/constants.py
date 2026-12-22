@@ -248,3 +248,6 @@ DISCUSSIONS_MAX_RETRIES = 4            # realtime mode: attempts per call
 DISCUSSIONS_REQUEST_TIMEOUT = 600      # seconds; step 1 reads a whole programme (up to ~180k tokens)
 DISCUSSIONS_SEGMENT_MAX_OUTPUT_TOKENS = 65536
 DISCUSSIONS_CLASSIFY_MAX_OUTPUT_TOKENS = 8192
+DISCUSSIONS_RESEGMENT_MINUTES = 90     # a segment longer than this is split again on its own
+                                      # (Dec 2026: one 1,565-turn programme came back with a
+                                      # 9-hour last segment); at most 3 rounds

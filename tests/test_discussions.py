@@ -56,6 +56,10 @@ def response(payload: dict):
 
 def answer(contents: str, gaza_proxy: bool = False) -> dict:
     """A stand-in model: boundaries for a whole programme, verdicts for one discussion."""
+    if "THIS IS ONE PART" in contents:          # a long segment sent back to be split again
+        return {"discussions": [
+            {"start_turn": 1, "kind": "discussion", "title": "Mosque opening", "trigger": "t", "continues": -1},
+            {"start_turn": 2, "kind": "discussion", "title": "Crowds", "trigger": "t", "continues": 0}]}
     if "DISCUSSION TITLE:" not in contents:
         if "Good morning" in contents:
             return {"discussions": [
@@ -193,6 +197,25 @@ class FinderRunTest(unittest.TestCase):
         client = FakeClient()
         summary = self.finder(client, scope="all").run()
         self.assertEqual((summary["programmes"], summary["segmented"]), (2, 2))
+
+    def test_an_over_long_segment_is_split_again(self):
+        client = FakeClient()
+        # "New mosque" (T1-T2) is 14 words: over a threshold of 11 words, the others are under.
+        with unittest.mock.patch("pipeline.discussions.DISCUSSIONS_RESEGMENT_MINUTES", 11 / d.WPM):
+            f = self.finder(client)
+            f.run()
+        resplits = [c for c in client.calls if "THIS IS ONE PART" in c]
+        self.assertEqual(len(resplits), 1)
+        self.assertIn("[T1]", resplits[0])
+        self.assertNotIn("[T0]", resplits[0])
+        f.write()
+        rows = self.table()
+        self.assertEqual([(r["title"], r["start_turn"], r["end_turn"]) for r in rows],
+                         [("Headlines", 0, 0), ("Mosque opening", 1, 1), ("Crowds", 2, 2),
+                          ("Advert", 3, 3), ("Gaza protest", 4, 5)])
+        self.assertEqual(rows[2]["continues"], None)    # positions from a split are not kept
+        rec = json.load(open(os.path.join(self.cache, "step1", d.slug(A) + ".json"), encoding="utf-8"))
+        self.assertEqual(rec["resegmented"], [1])
 
     def test_a_bad_answer_is_retried_then_skipped(self):
         client = FakeClient()

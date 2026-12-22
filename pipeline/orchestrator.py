@@ -507,8 +507,7 @@ class DiarizationPipeline:
                         f"{summary['failed']} failed call(s)",
             }
             self.db.record_run(run)      # later exports carry it into the results file
-            self.stage_costs["discussions"] = (finder.total_input_tokens,
-                                               finder.total_output_tokens, finder.cost())
+            self._accumulate_costs("discussions", finder)
         written = finder.write(self._discussions_xlsx(), run=run)
         if written.get("programmes"):
             print(f"  Discussions: {written['related']} related of {written['segments']} "

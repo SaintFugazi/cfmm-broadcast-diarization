@@ -36,6 +36,7 @@ from config.constants import (
     DISCUSSIONS_CLASSIFY_MAX_OUTPUT_TOKENS,
     DISCUSSIONS_CONCURRENCY,
     DISCUSSIONS_MAX_RETRIES,
+    DISCUSSIONS_RESEGMENT_MINUTES,
     DISCUSSIONS_REQUEST_TIMEOUT,
     DISCUSSIONS_SCOPE,
     DISCUSSIONS_SEGMENT_MAX_OUTPUT_TOKENS,
@@ -402,6 +403,7 @@ class DiscussionFinder:
 
         self._call_many("step1", {k: v[1] for k, v in todo.items()}, self.segment_system,
                         SEGMENT_SCHEMA, DISCUSSIONS_SEGMENT_MAX_OUTPUT_TOKENS, store1)
+        self._resegment(windows, turns)
 
         # Step 2: one call per discussion (and per filler segment with a keyword hit).
         jobs = {}
@@ -452,6 +454,55 @@ class DiscussionFinder:
         logger.info(f"Discussion finder cost this run: ${self.cost():.4f}")
         return {"programmes": len(windows), "segmented": len(todo), "classified": len(jobs),
                 "failed": len(self.failed), "cost_usd": self.cost()}
+
+    # ------------------------------------------------------------------ #
+    def _resegment(self, windows: list, turns: dict) -> None:
+        """Split again, on its own, any segment longer than DISCUSSIONS_RESEGMENT_MINUTES.
+        On a very long programme the model can stop splitting partway and return the rest
+        as one segment; reading just that stretch gives it a fresh start. The new segments
+        replace the long one in the programme's step-1 record (at most 3 rounds, and never
+        the same stretch twice)."""
+        for rnd in range(3):
+            todo = {}
+            for w in windows:
+                s1 = self._step1(w)
+                if s1 is None:
+                    continue
+                segs, _ = segments_from(s1["discussions"], len(turns[w]))
+                for start, end, item in segs:
+                    part = turns[w][start:end + 1]
+                    words = sum(len((t["text"] or "").split()) for t in part)
+                    if (words / WPM > DISCUSSIONS_RESEGMENT_MINUTES and end > start
+                            and start not in s1.get("resegmented", [])):
+                        todo[f"{slug(w)}__T{start}"] = (w, start, end, item["_pos"], (
+                            f"PROGRAMME: {w}\n"
+                            f"THIS IS ONE PART OF THE PROGRAMME, turns T{start} to T{end}. Your "
+                            f"first segment starts at T{start}, not T0; number every start_turn "
+                            f"as shown.\n\nTRANSCRIPT:\n{render(part, start)}"))
+                        break       # one per programme per round: positions shift after a splice
+            if not todo:
+                return
+            logger.info(f"Step 1 (boundaries), round {rnd + 2}: splitting {len(todo)} "
+                        f"segment(s) over {DISCUSSIONS_RESEGMENT_MINUTES} minutes again")
+
+            def store(key, data, usage, batch, todo=todo):
+                w, start, end, pos, _ = todo[key]
+                new = [dict(d, continues=-1) for d in data.get("discussions") or []
+                       if isinstance(d.get("start_turn"), int) and start <= d["start_turn"] <= end]
+                if not new:
+                    raise ValueError("no segments in range")
+                new.sort(key=lambda d: d["start_turn"])
+                new[0]["start_turn"] = start
+                rec = self._step1(w)
+                rec["discussions"] = rec["discussions"][:pos] + new + rec["discussions"][pos + 1:]
+                rec["resegmented"] = rec.get("resegmented", []) + [start]
+                add_usage(rec.setdefault("usage", {}), usage)
+                rec["cost_usd"] = (rec.get("cost_usd") or 0) + cost_usd(self.model, usage, batch)
+                self._write(self._path("step1", f"{slug(w)}.json"), rec)
+
+            self._call_many(f"step1-split{rnd + 2}", {k: v[4] for k, v in todo.items()},
+                            self.segment_system, SEGMENT_SCHEMA,
+                            DISCUSSIONS_SEGMENT_MAX_OUTPUT_TOKENS, store)
 
     # ------------------------------------------------------------------ #
     def _call_many(self, name: str, items: dict, system: str, schema: dict, max_out: int,
